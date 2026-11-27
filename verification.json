@@ -1,0 +1,60 @@
+{
+  "version": "0.1.2",
+  "worker_origin": "https://unified-football.gaston-vejar.workers.dev",
+  "worker_name": "unified-football",
+  "deployment_short_id": "2d541c44",
+  "plan": "Free",
+  "monthly_plan_price_usd": 0,
+  "source_sha256": "3c8fdc77b4d833bb2ac732f91011c24858907686c4cff7171801a55c489db332",
+  "checked_on": "2026-11-27",
+  "catalog_fixture_count_at_check": 223,
+  "providers": [
+    {
+      "name": "Sport Streams",
+      "state": "ok",
+      "catalogs": 1,
+      "fixture_entries": 20
+    },
+    {
+      "name": "Nuvio Live Sports",
+      "state": "ok",
+      "catalogs": 3,
+      "fixture_entries": 102
+    },
+    {
+      "name": "PenguPlay",
+      "state": "ok",
+      "catalogs": 2,
+      "fixture_entries": 188
+    }
+  ],
+  "milan_lookup": {
+    "match": "Cagliari vs AC Milan",
+    "kickoff": "2026-11-30T19:45:00Z",
+    "providers": [
+      "Nuvio Live Sports",
+      "PenguPlay",
+      "Sport Streams"
+    ]
+  },
+  "stream_checks": [
+    {
+      "match": "Werder Bremen vs Borussia Monchengladbach",
+      "provider_counts": {
+        "Nuvio Live Sports": 1,
+        "PenguPlay": 2
+      }
+    },
+    {
+      "match": "Alanyaspor vs Konyaspor",
+      "provider_counts": {
+        "Sport Streams": 3
+      }
+    }
+  ],
+  "automated_tests_passed": 40,
+  "automated_tests_total": 40,
+  "nuvio_installed": false,
+  "nuvio_playback_verified": false,
+  "remaining_step": "Manually paste the private manifest URL into Nuvio and install the addon."
+}
