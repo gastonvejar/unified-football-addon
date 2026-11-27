@@ -1,7 +1,23 @@
 // Standalone Cloudflare Worker. No database, packages, or video proxy.
-const VERSION = '0.1.2';
+const VERSION = '0.2.0';
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const PREFIX = 'uf:';
+const CATALOGS = [
+  { id: 'football-live', name: 'Live Now', category: 'live' },
+  { id: 'football-today', name: 'Today', category: 'today' },
+  { id: 'football-my-teams', name: 'My Teams', category: 'teams' },
+  { id: 'football-upcoming', name: 'Upcoming', category: 'upcoming' },
+  { id: 'football', name: 'Football', category: 'football' },
+  { id: 'football-replays', name: 'Recaps & Replays', category: 'replays', archive: true },
+  { id: 'football-replays-today', name: "Today's Recaps & Replays", category: 'replays-today', archive: true },
+  { id: 'football-replays-yesterday', name: "Yesterday's Recaps & Replays", category: 'replays-yesterday', archive: true },
+  { id: 'football-replays-this-week', name: "This Week's Recaps & Replays", category: 'replays-this-week', archive: true },
+  { id: 'football-replays-older', name: 'Older Recaps & Replays', category: 'replays-older', archive: true },
+  { id: 'football-replays-recent', name: 'Recent Recaps & Replays', category: 'replays-recent', archive: true },
+  { id: 'football-replays-premier-league', name: 'Premier League Replays', category: 'replays-premier-league', archive: true },
+  { id: 'football-replays-ucl', name: 'Champions League Replays', category: 'replays-ucl', archive: true },
+  { id: 'football-replays-nations-league', name: 'Nations League Replays', category: 'replays-nations-league', archive: true },
+];
 const PROVIDERS = [
   { key: 'sportstreams', name: 'Sport Streams', variable: 'SPORT_STREAMS_MANIFEST' },
   { key: 'nuviosports', name: 'Nuvio Live Sports', variable: 'NUVIO_SPORTS_MANIFEST' },
@@ -28,6 +44,23 @@ function timeFormatter(timezone) {
     TIME_FORMATTERS.set(timezone, new Intl.DateTimeFormat('en-GB', { timeZone: timezone, dateStyle: 'medium', timeStyle: 'short' }));
   }
   return TIME_FORMATTERS.get(timezone);
+}
+const DAY_FORMATTERS = new Map();
+function localDay(time, timezone) {
+  if (!DAY_FORMATTERS.has(timezone)) {
+    if (DAY_FORMATTERS.size >= 8) DAY_FORMATTERS.delete(DAY_FORMATTERS.keys().next().value);
+    DAY_FORMATTERS.set(timezone, new Intl.DateTimeFormat('en-CA', { timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit' }));
+  }
+  const parts = DAY_FORMATTERS.get(timezone).formatToParts(time);
+  const value = name => parts.find(part => part.type === name).value;
+  return `${value('year')}-${value('month')}-${value('day')}`;
+}
+function recordedDay(meta) {
+  const text = `${meta.released || ''}\n${meta.releaseInfo || ''}\n${meta.description || ''}`;
+  const date = text.match(/\b\d{4}-\d{2}-\d{2}\b|\b\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}\b|\b[A-Za-z]{3,9}\s+\d{1,2},?\s+\d{4}\b/);
+  if (!date) return null;
+  const time = Date.parse(date[0] + ' 12:00 UTC');
+  return Number.isFinite(time) ? new Date(time).toISOString().slice(0, 10) : null;
 }
 
 export function normalizeText(value) {
@@ -104,9 +137,10 @@ function competitionsCompatible(a, b) {
   a = competitionKey(a); b = competitionKey(b);
   return !a || !b || a === b || a.includes(b) || b.includes(a);
 }
-export function normalizeFixture(meta, provider, catalog, now = Date.now(), aliases = {}) {
+export function normalizeFixture(meta, provider, catalog, now = Date.now(), aliases = {}, timezone = 'Europe/Berlin') {
   if (!meta || typeof meta.id !== 'string' || typeof meta.name !== 'string') return null;
-  if (/replay|recap|highlights|full\s*match/i.test(`${meta.id} ${meta.name} ${catalog.id}`)) return null;
+  const archive = Boolean(catalog.archive);
+  if (!archive && /replay|recap|highlights|full\s*match/i.test(`${meta.id} ${meta.name} ${catalog.id} ${meta.description || ''}`)) return null;
   const names = teamNames(meta);
   if (!names) return null;
   const sport = normalizeText([...list(meta.genres), ...list(meta.genre), meta.description || ''].join(' '));
@@ -117,21 +151,24 @@ export function normalizeFixture(meta, provider, catalog, now = Date.now(), alia
   const league = competition(meta), start = kickoff(meta);
   const squad = [...new Set([h.cohort, a.cohort, cohort(league)].filter(Boolean).flatMap(x => x.split(',')))].sort().join(',');
   const explicitLive = /\bLIVE\b/i.test(meta.releaseInfo || '') || /live now|status:\s*[^\n]*\blive\b/i.test(meta.description || '');
-  const live = Boolean(explicitLive || (catalog.live && (start.time === null || start.time <= now + 2 * MINUTE)));
-  if (start.time !== null && (start.time < now - 8 * HOUR || start.time > now + 8 * DAY)) return null;
-  if (start.time === null && !live) return null;
+  const live = !archive && Boolean(explicitLive || (catalog.live && (start.time === null || start.time <= now + 2 * MINUTE)));
+  if (!archive && start.time !== null && ((start.time < now - 8 * HOUR && localDay(start.time, timezone) !== localDay(now, timezone)) || start.time > now + 8 * DAY)) return null;
+  if (!archive && start.time === null && !live) return null;
+  const day = archive ? (start.time === null ? recordedDay(meta) : localDay(start.time, timezone)) : new Date(start.time ?? now).toISOString().slice(0, 10);
   return {
     provider: provider.key, type: meta.type || catalog.type, id: meta.id,
     streamId: typeof meta.behaviorHints?.defaultVideoId === 'string' ? meta.behaviorHints.defaultVideoId : meta.id,
     home, away, pair: [h.key, a.key].sort().join('|'), squad, competition: league,
-    kickoff: start.time, timeQuality: start.quality, day: new Date(start.time ?? now).toISOString().slice(0, 10), live,
+    kickoff: start.time, timeQuality: start.quality, day: day || new Date(now).toISOString().slice(0, 10), live,
+    archive, dated: !archive || Boolean(day), categories: [catalog.category || 'football'],
     poster: typeof meta.poster === 'string' ? meta.poster : undefined,
     background: typeof meta.background === 'string' ? meta.background : undefined,
     posterShape: meta.posterShape || 'landscape',
   };
 }
 function compatible(a, b, now) {
-  if (a.pair !== b.pair || a.squad !== b.squad || !competitionsCompatible(a.competition, b.competition)) return false;
+  if (Boolean(a.archive) !== Boolean(b.archive) || a.pair !== b.pair || a.squad !== b.squad || !competitionsCompatible(a.competition, b.competition)) return false;
+  if (a.archive && (a.kickoff === null || b.kickoff === null)) return a.dated && b.dated && a.day === b.day;
   if (a.kickoff !== null && b.kickoff !== null) return Math.abs(a.kickoff - b.kickoff) <= 30 * MINUTE;
   const known = a.kickoff ?? b.kickoff;
   if (known !== null) return (a.kickoff === null ? a.live : b.live) && known <= now + 15 * MINUTE && known >= now - 4 * HOUR;
@@ -151,19 +188,19 @@ function decode(value) {
 }
 function descriptor(group) {
   const f = group.best;
-  return { p: f.pair, s: f.squad, d: f.day, t: f.kickoff, ...(f.kickoff === null ? { u: `${f.provider}|${f.id}` } : {}) };
+  return { p: f.pair, s: f.squad, d: f.day, t: f.kickoff, ...(f.archive ? { k: 'replay' } : {}), ...(f.kickoff === null && (!f.archive || !f.dated) ? { u: `${f.provider}|${f.id}` } : {}) };
 }
 export function groupFixtures(fixtures, now = Date.now()) {
   const unique = new Map();
   for (const f of fixtures) {
-    const key = JSON.stringify([f.provider, f.type, f.id]), old = unique.get(key);
+    const key = JSON.stringify([f.provider, f.type, f.id, Boolean(f.archive)]), old = unique.get(key);
     if (!old) unique.set(key, { ...f });
-    else unique.set(key, { ...(f.timeQuality > old.timeQuality ? f : old), live: old.live || f.live });
+    else unique.set(key, { ...(f.timeQuality > old.timeQuality ? f : old), live: old.live || f.live, categories: [...new Set([...old.categories, ...f.categories])] });
   }
   const groups = [], buckets = new Map();
   const ordered = [...unique.values()].sort((a, b) => b.timeQuality - a.timeQuality || (a.kickoff ?? Infinity) - (b.kickoff ?? Infinity) || a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
   for (const f of ordered) {
-    const key = `${f.pair}\n${f.squad}`, possible = buckets.get(key) || [];
+    const key = `${f.pair}\n${f.squad}\n${Boolean(f.archive)}`, possible = buckets.get(key) || [];
     const matches = possible.filter(g => compatible(g.best, f, now));
     let group = matches.length === 1 ? matches[0] : null;
     if (!group) { group = { best: f, refs: [], live: false }; groups.push(group); possible.push(group); buckets.set(key, possible); }
@@ -183,9 +220,12 @@ function findGroup(groups, id) {
   if (!d || typeof d.p !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(d.d) || typeof d.s !== 'string') return null;
   const options = groups.filter(g => {
     const f = g.best;
+    if (Boolean(f.archive) !== (d.k === 'replay')) return false;
     if (f.pair !== d.p || f.squad !== d.s || (d.c && competitionKey(f.competition) !== d.c)) return false;
     if (d.u) return g.refs.some(r => `${r.provider}|${r.id}` === d.u);
-    return f.day === d.d && typeof d.t === 'number' && f.kickoff !== null && Math.abs(f.kickoff - d.t) <= 30 * MINUTE;
+    if (f.day !== d.d) return false;
+    if (d.k === 'replay' && (d.t === null || f.kickoff === null)) return f.dated;
+    return typeof d.t === 'number' && f.kickoff !== null && Math.abs(f.kickoff - d.t) <= 30 * MINUTE;
   });
   return options.length === 1 ? options[0] : null;
 }
@@ -196,25 +236,73 @@ export function resourceUrl(manifest, resource, type, id, extras = {}) {
   u.pathname = u.pathname.slice(0, -'/manifest.json'.length) + `/${resource}/${encodeURIComponent(type)}/${encodeURIComponent(id)}` + (extra ? `/${extra}` : '') + '.json';
   return u.toString();
 }
-export function selectCatalogs(provider, manifest) {
+export function selectCatalogs(provider, manifest, catalogId = 'football') {
+  const target = catalogId === 'archive-lookup' ? { archive: true, category: 'lookup' } : CATALOGS.find(c => c.id === catalogId) || CATALOGS.find(c => c.id === 'football');
   const result = [];
   for (const c of list(manifest.catalogs)) {
     if (!c || typeof c.id !== 'string' || typeof c.type !== 'string') continue;
     const title = normalizeText(`${c.id} ${c.name || ''}`), extras = list(c.extra);
-    if (/\b(replay|replays|recap|recaps|network|networks|channels|teams|basketball|cricket|american football)\b/.test(title)) continue;
+    if (/\b(network|networks|channels|basketball|cricket|american football|hockey|tennis|rugby|motor\w*|baseball|golf|darts|fight|afl|billiards)\b/.test(title)) continue;
+    const archive = /\b(replay|replays|recap|recaps)\b/.test(title);
+    if (archive !== Boolean(target.archive)) continue;
     if (extras.some(e => e.isRequired && !['genre', 'skip'].includes(e.name))) continue;
     let footballOnly = /\b(football|soccer)\b/.test(title);
     const params = {}, genre = extras.find(e => e.name === 'genre');
     const football = list(genre?.options).find(x => /^(football|soccer)$/i.test(x));
     if (football) { params.genre = football; footballOnly = true; }
-    const genericLive = provider.key === 'penguplay' && /\blive now\b|\ball (sports|events)\b|\bsports events\b/.test(title);
-    if ((!footballOnly && !genericLive) || (genre?.isRequired && !football)) continue;
+    const generic = /\b(live now|live sports|all sports|all events|sports events|sports live|sports today|sports teams|sports upcoming|sports recaps|sports replays)\b/.test(title)
+      || /^(live|live now|today|your teams|my teams|upcoming|sport recaps|sports recaps|sports replays|recaps|replays)$/.test(normalizeText(c.name || c.id));
+    if ((!footballOnly && !generic) || (genre?.isRequired && !football)) continue;
     if (extras.some(e => e.name === 'skip' && e.isRequired)) params.skip = 0;
-    const live = /\blive\b/.test(title) && !/\bupcoming\b/.test(title);
+    const live = !archive && /\blive\b/.test(title) && !/\bupcoming\b/.test(title);
+    let category = live ? 'live' : 'football';
+    if (/\btoday\b/.test(title)) category = 'today';
+    if (/\byesterday\b/.test(title)) category = 'yesterday';
+    if (/\bteams\b/.test(title)) category = 'teams';
+    if (/\bupcoming\b/.test(title)) category = 'upcoming';
+    if (/\bthis week\b/.test(title)) category = 'this-week';
+    if (/\bolder\b/.test(title)) category = 'older';
+    if (/\brecent\b/.test(title)) category = 'recent';
+    if (/\bpremier league\b/.test(title)) category = 'premier-league';
+    if (/\b(champions league|ucl)\b/.test(title)) category = 'ucl';
+    if (/\bnations league\b/.test(title)) category = 'nations-league';
+    if (archive) category = ['football', 'live'].includes(category) ? 'replays' : `replays-${category}`;
     const rank = /\b(football|soccer)\b/.test(title) ? 0 : live ? 1 : /\bupcoming\b/.test(title) ? 2 : 3;
-    result.push({ ...c, params, footballOnly, live, rank });
+    result.push({ ...c, params, footballOnly, live, archive, category, rank });
   }
-  return result.sort((a, b) => a.rank - b.rank).slice(0, 3);
+  const ordered = result.sort((a, b) => a.rank - b.rank);
+  if (!target.archive) return ordered;
+  const broad = ordered.filter(c => c.category === 'replays');
+  const specific = ordered.filter(c => c.category !== 'replays' && (target.category === 'lookup' || c.category === target.category));
+  return [...(broad.some(c => c.footballOnly) ? broad.filter(c => c.footballOnly) : broad), ...specific];
+}
+
+function catalogGroups(groups, catalog, config, now) {
+  const today = localDay(now, config.timezone);
+  const calendarTime = Date.parse(today + 'T12:00:00Z');
+  const weekday = new Date(calendarTime).getUTCDay() || 7;
+  const weekStart = new Date(calendarTime - (weekday - 1) * DAY).toISOString().slice(0, 10);
+  const yesterday = new Date(calendarTime - DAY).toISOString().slice(0, 10);
+  const recentStart = new Date(calendarTime - 6 * DAY).toISOString().slice(0, 10);
+  const member = (g, category) => g.refs.some(ref => ref.categories.includes(category));
+  const day = g => g.best.archive ? g.best.day : localDay(g.best.kickoff ?? now, config.timezone);
+  let selected = groups.filter(g => Boolean(g.best.archive) === Boolean(catalog.archive));
+  switch (catalog.category) {
+    case 'live': selected = selected.filter(g => g.live); break;
+    case 'today': selected = selected.filter(g => day(g) === today); break;
+    case 'upcoming': selected = selected.filter(g => !g.live && g.best.kickoff > now); break;
+    case 'teams': selected = selected.filter(g => member(g, 'teams') || g.best.pair.split('|').some(team => config.teams.includes(team))); break;
+    case 'replays-today': selected = selected.filter(g => g.best.dated && day(g) === today); break;
+    case 'replays-yesterday': selected = selected.filter(g => g.best.dated && day(g) === yesterday); break;
+    case 'replays-this-week': selected = selected.filter(g => g.best.dated && day(g) >= weekStart && day(g) <= today); break;
+    case 'replays-older': selected = selected.filter(g => g.best.dated && day(g) < weekStart); break;
+    case 'replays-recent': selected = selected.filter(g => g.best.dated && day(g) >= recentStart && day(g) <= today); break;
+    case 'replays-premier-league': selected = selected.filter(g => member(g, catalog.category) || g.refs.some(ref => /premier league/i.test(ref.competition))); break;
+    case 'replays-ucl': selected = selected.filter(g => member(g, catalog.category) || g.refs.some(ref => /champions league|\bucl\b/i.test(ref.competition))); break;
+    case 'replays-nations-league': selected = selected.filter(g => member(g, catalog.category) || g.refs.some(ref => /nations league/i.test(ref.competition))); break;
+  }
+  if (catalog.archive) selected.sort((a, b) => b.best.day.localeCompare(a.best.day) || (b.best.kickoff ?? 0) - (a.best.kickoff ?? 0) || a.best.pair.localeCompare(b.best.pair));
+  return selected;
 }
 export function combineStreams(responses) {
   const streams = [], seen = new Set();
@@ -234,12 +322,12 @@ function streamRefs(refs, providers) {
 }
 function metaFor(g, providers, timezone) {
   const f = g.best, names = [...new Set(g.refs.map(r => providers.find(p => p.key === r.provider)?.name).filter(Boolean))];
-  const when = f.kickoff === null ? 'Kickoff time unavailable' : timeFormatter(timezone).format(f.kickoff) + ` (${timezone})`;
+  const when = f.kickoff === null ? (f.archive && f.dated ? f.day : 'Kickoff time unavailable') : timeFormatter(timezone).format(f.kickoff) + ` (${timezone})`;
   return {
     id: g.id, type: 'tv', name: `${f.home} vs ${f.away}`, poster: f.poster, background: f.background, posterShape: f.posterShape,
     genres: ['Football'], ...(f.kickoff !== null ? { released: new Date(f.kickoff).toISOString() } : {}),
-    releaseInfo: g.live ? 'LIVE' : when,
-    description: [f.competition, when, g.live ? 'Live' : 'Upcoming', `Sources: ${names.join(', ')}`].filter(Boolean).join('\n'),
+    releaseInfo: f.archive ? `Replay | ${when}` : g.live ? 'LIVE' : when,
+    description: [f.competition, when, f.archive ? 'Recaps & Replays' : g.live ? 'Live' : 'Upcoming', `Sources: ${names.join(', ')}`].filter(Boolean).join('\n'),
     behaviorHints: { defaultVideoId: g.id },
   };
 }
@@ -304,7 +392,7 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
     pending.set(source, operation);
     try { return await operation; } finally { pending.delete(source); }
   }
-  async function index(providers, origin, ctx, config, search, fallback = false) {
+  async function index(providers, origin, ctx, config, { search = '', fallback = false, catalogId = 'football' } = {}) {
     const statuses = [], fixtures = [];
     await Promise.all(providers.map(async provider => {
       const status = { provider: provider.name, state: 'unavailable', catalogs: 0, fixtures: 0, stale: false };
@@ -313,7 +401,7 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
         const manifest = await loadJson(provider.url, 15 * MINUTE, origin, ctx, config.timeout);
         if (!manifest.data.id || !Array.isArray(manifest.data.catalogs)) throw new Error();
         status.stale ||= manifest.stale;
-        let catalogs = selectCatalogs(provider, manifest.data);
+        const catalogs = selectCatalogs(provider, manifest.data, catalogId);
         if (!catalogs.length) { status.state = 'no-football-catalogs'; return; }
         let successful = 0;
         await Promise.all(catalogs.map(async catalog => {
@@ -321,7 +409,7 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
             const params = { ...catalog.params }, supportsSkip = list(catalog.extra).some(e => e.name === 'skip');
             if (search && list(catalog.extra).some(e => e.name === 'search')) params.search = search;
             const seenPages = new Set();
-            for (let page = 0; page < (supportsSkip && !fallback ? 2 : 1); page++) {
+            for (let page = 0; page < (supportsSkip && (!fallback || catalogId === 'archive-lookup') ? 2 : 1); page++) {
               if (page) params.skip = 100;
               const r = await loadJson(resourceUrl(provider.url, 'catalog', catalog.type, catalog.id, params), MINUTE, origin, ctx, config.timeout);
               if (!Array.isArray(r.data.metas)) throw new Error();
@@ -331,7 +419,7 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
               if (seenPages.has(signature)) break;
               seenPages.add(signature);
               for (const meta of r.data.metas.slice(0, 1000)) {
-                const fixture = normalizeFixture(meta, provider, catalog, clock(), config.aliases);
+                const fixture = normalizeFixture(meta, provider, catalog, clock(), config.aliases, config.timezone);
                 if (fixture) { fixtures.push(fixture); status.fixtures++; }
               }
               if (r.data.metas.length < 100 || r.data.metas.length > 100) break;
@@ -359,13 +447,13 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
     if (!providers.length) return json({ error: 'No providers configured' }, 503);
     if (parts.join('/') === 'manifest.json') return json({
       id: 'personal.unified.football', version: VERSION, name: 'Unified Football',
-      description: 'One football fixture, with sources from your configured sports addons.',
+      description: 'Unified football catalogs and match sources from your configured sports addons.',
       types: ['tv'], idPrefixes: [PREFIX], resources: ['catalog', 'meta', 'stream'],
-      catalogs: [{ type: 'tv', id: 'football', name: 'Football', extra: [
+      catalogs: CATALOGS.map(catalog => ({ type: 'tv', id: catalog.id, name: catalog.name, showInHome: true, extra: [
         { name: 'search', isRequired: false }, { name: 'skip', isRequired: false },
-        { name: 'genre', isRequired: false, options: ['Live', 'Upcoming'] },
-      ] }], behaviorHints: { adult: false, p2p: false, configurable: false },
-    }, 200, 300);
+        ...(catalog.id === 'football' ? [{ name: 'genre', isRequired: false, options: ['Live', 'Upcoming'] }] : []),
+      ] })), behaviorHints: { adult: false, p2p: false, configurable: false },
+    }, 200, 30);
     let aliases;
     try {
       const raw = JSON.parse(env.TEAM_ALIASES || '{}');
@@ -374,7 +462,8 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
     } catch { return json({ error: 'Invalid team alias configuration' }, 503); }
     let timezone = env.TIMEZONE || 'Europe/Berlin';
     try { timeFormatter(timezone); } catch { timezone = 'Europe/Berlin'; }
-    const config = { aliases, timeout: Math.min(30_000, Math.max(1000, Number(env.UPSTREAM_TIMEOUT_MS) || 25_000)) };
+    const teams = String(env.FAVORITE_TEAMS ?? 'AC Milan,River Plate').split(',').map(team => canonicalTeam(team, aliases).key).filter(Boolean);
+    const config = { aliases, teams, timezone, timeout: Math.min(30_000, Math.max(1000, Number(env.UPSTREAM_TIMEOUT_MS) || 25_000)) };
     if (parts.join('/') === 'status.json') {
       const r = await index(providers, url.origin, ctx, config);
       return json({ version: VERSION, fixtures: r.groups.length, providers: r.statuses });
@@ -386,14 +475,15 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
     try { [resource, type, id] = route.slice(0, 3).map(decodeURIComponent); }
     catch { return json({ error: 'Invalid path' }, 400); }
     if (type !== 'tv') return json({ error: 'Not found' }, 404);
-    if (resource === 'catalog' && id === 'football') {
+    const catalog = CATALOGS.find(c => c.id === id);
+    if (resource === 'catalog' && catalog) {
       const extras = new URLSearchParams(route[3] || ''), search = (extras.get('search') || '').trim().slice(0, 100);
-      const r = await index(providers, url.origin, ctx, config, search);
+      const r = await index(providers, url.origin, ctx, config, { search, catalogId: id });
       const enabled = r.statuses.filter(s => s.state !== 'no-football-catalogs');
       if (enabled.length && enabled.every(s => s.state === 'unavailable')) return json({ error: 'Providers temporarily unavailable', metas: [] }, 503);
-      let groups = r.groups;
+      let groups = catalogGroups(r.groups, catalog, config, clock());
       if (extras.get('genre') === 'Live') groups = groups.filter(g => g.live);
-      if (extras.get('genre') === 'Upcoming') groups = groups.filter(g => !g.live && g.best.kickoff > clock());
+      if (extras.get('genre') === 'Upcoming') groups = groups.filter(g => !g.best.archive && !g.live && g.best.kickoff > clock());
       if (search) {
         const terms = normalizeText(search).split(' '), team = canonicalTeam(search, aliases).key;
         groups = groups.filter(g => g.best.pair.split('|').includes(team) || terms.every(term => normalizeText(g.refs.map(r => `${r.home} ${r.away} ${r.competition}`).join(' ')).includes(term)));
@@ -402,7 +492,9 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
       return json({ metas: groups.slice(skip, skip + 100).map(g => metaFor(g, providers, timezone)), cacheMaxAge: 30, staleRevalidate: 0, staleError: 0 }, 200, 30);
     }
     if (!['meta', 'stream'].includes(resource) || !id?.startsWith(PREFIX) || !decode(id.slice(PREFIX.length))) return json({ error: 'Not found' }, 404);
-    const r = await index(providers, url.origin, ctx, config);
+    const requested = decode(id.slice(PREFIX.length));
+    const catalogId = requested.k === 'replay' ? 'archive-lookup' : 'football';
+    const r = await index(providers, url.origin, ctx, config, { catalogId });
     let group = findGroup(r.groups, id);
     if (resource === 'stream' || !group) {
       const d = decode(id.slice(PREFIX.length));
@@ -410,7 +502,7 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
         // Some providers put channels before fixtures and cap their default page.
         // Search even when another provider already supplied this fixture.
         const query = (group?.best.home || d.p.split('|')[0]).slice(0, 100);
-        const fallback = await index(providers, url.origin, ctx, config, query, true);
+        const fallback = await index(providers, url.origin, ctx, config, { search: query, fallback: true, catalogId });
         const merged = groupFixtures([...r.groups, ...fallback.groups].flatMap(g => g.refs), clock());
         group = findGroup(merged, id) || group;
       }
