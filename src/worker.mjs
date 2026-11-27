@@ -1,0 +1,429 @@
+// Standalone Cloudflare Worker. No database, packages, or video proxy.
+const VERSION = '0.1.2';
+const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
+const PREFIX = 'uf:';
+const PROVIDERS = [
+  { key: 'sportstreams', name: 'Sport Streams', variable: 'SPORT_STREAMS_MANIFEST' },
+  { key: 'nuviosports', name: 'Nuvio Live Sports', variable: 'NUVIO_SPORTS_MANIFEST' },
+  { key: 'penguplay', name: 'PenguPlay', variable: 'PENGUPLAY_MANIFEST' },
+];
+const ALIASES = {
+  'milan': 'ac milan', 'a c milan': 'ac milan',
+  'inter': 'inter milan', 'internazionale': 'inter milan',
+  'inter milano': 'inter milan', 'fc internazionale milano': 'inter milan',
+  'ca river plate': 'river plate', 'club atletico river plate': 'river plate',
+  'bayern munchen': 'bayern munich', 'fc bayern munchen': 'bayern munich',
+  'fc bayern munich': 'bayern munich', 'man utd': 'manchester united',
+  'man united': 'manchester united', 'man city': 'manchester city',
+  'fc barcelona': 'barcelona', 'fc groningen': 'groningen',
+  'borussia m gladbach': 'borussia monchengladbach',
+  'borussia mgladbach': 'borussia monchengladbach',
+  'rheindorf altach': 'scr altach', 'stade brestois 29': 'brest',
+};
+const list = value => Array.isArray(value) ? value : typeof value === 'string' ? [value] : [];
+const TIME_FORMATTERS = new Map();
+function timeFormatter(timezone) {
+  if (!TIME_FORMATTERS.has(timezone)) {
+    if (TIME_FORMATTERS.size >= 8) TIME_FORMATTERS.delete(TIME_FORMATTERS.keys().next().value);
+    TIME_FORMATTERS.set(timezone, new Intl.DateTimeFormat('en-GB', { timeZone: timezone, dateStyle: 'medium', timeStyle: 'short' }));
+  }
+  return TIME_FORMATTERS.get(timezone);
+}
+
+export function normalizeText(value) {
+  return String(value || '').toLowerCase().replace(/\u00df/g, 'ss').replace(/\u00f8/g, 'oe')
+    .replace(/\u0142/g, 'l').replace(/\u00e6/g, 'ae').replace(/\u0153/g, 'oe').replace(/\u0131/g, 'i').replace(/\u0111/g, 'd')
+    .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' ');
+}
+function cohort(value) {
+  const text = normalizeText(value), tags = [];
+  if (/\b(women|womens|ladies|female|femenin\w*|feminin\w*)\b/.test(text)) tags.push('women');
+  for (const m of text.matchAll(/\bu\s?(1[5-9]|2[0-3])\b/g)) tags.push(`u${m[1]}`);
+  if (/\b(reserves?|ii)\b/.test(text)) tags.push('reserves');
+  return [...new Set(tags)].sort().join(',');
+}
+export function canonicalTeam(value, aliases = {}) {
+  let text = normalizeText(value);
+  const tag = cohort(text) || (/\b(w|b)$/.test(text) ? (text.endsWith(' w') ? 'women' : 'reserves') : '');
+  text = text.replace(/\b(women|womens|ladies|female|femenin\w*|feminin\w*|reserves?|ii)\b/g, '')
+    .replace(/\bu\s?(1[5-9]|2[0-3])\b/g, '').replace(/\s+(w|b)$/, '').trim().replace(/\s+/g, ' ');
+  return { key: Object.hasOwn(aliases, text) ? aliases[text] : Object.hasOwn(ALIASES, text) ? ALIASES[text] : text, cohort: tag };
+}
+function dateValue(value) {
+  if (typeof value === 'number') {
+    const ms = value < 10_000_000_000 ? value * 1000 : value;
+    return ms > 946684800000 && ms < 4102444800000 ? ms : null;
+  }
+  if (typeof value !== 'string' || !/\b(?:UTC|GMT)\b|T\d\d:\d\d.*(?:Z|[+-]\d\d:?\d\d)$/i.test(value.trim())) return null;
+  const result = Date.parse(value.replace(/[\u00b7\u2022]/g, ' '));
+  return Number.isFinite(result) ? result : null;
+}
+function kickoff(meta) {
+  for (const key of ['released', 'kickoff', 'startTime', 'start_time', 'startDate', 'date']) {
+    const time = dateValue(meta[key]);
+    if (time !== null) return { time, quality: 2 };
+  }
+  const text = `${meta.releaseInfo || ''}\n${meta.description || ''}`;
+  const match = text.match(/\b\d{1,2}\s+[A-Za-z]{3,9}\s+\d{4}\s*[\u00b7\u2022,]?\s*\d{1,2}:\d{2}\s*(?:UTC|GMT)\b/i);
+  const time = match ? dateValue(match[0]) : null;
+  return { time, quality: time === null ? 0 : 1 };
+}
+function teamNames(meta) {
+  const name = x => typeof x === 'string' ? x : x?.name;
+  let a = name(meta.team1) || name(meta.homeTeam), b = name(meta.team2) || name(meta.awayTeam);
+  if (!a || !b) {
+    try { const u = new URL(meta.poster); a ||= u.searchParams.get('t1'); b ||= u.searchParams.get('t2'); } catch {}
+  }
+  if (!a || !b) {
+    const title = meta.name.replace(/^[^\p{L}\p{N}]+/u, '').replace(/^(?:live(?:\s+now)?|upcoming|football|soccer)\s*[:|]\s*/i, '');
+    const parts = title.split(/\s+(?:vs?\.?|versus|@)\s+|\s+[-\u2013\u2014]\s+/i);
+    if (parts.length !== 2) return null;
+    [a, b] = parts;
+  }
+  return a && b ? [String(a).trim(), String(b).trim()] : null;
+}
+function competition(meta) {
+  let value = typeof meta.league === 'string' ? meta.league : meta.league?.name;
+  value ||= String(meta.description || '').match(/\bLeague:\s*([^\n]+)/i)?.[1];
+  if (!value) { try { value = new URL(meta.poster).searchParams.get('lg'); } catch {} }
+  return String(value || '').trim();
+}
+function competitionKey(value) {
+  const text = normalizeText(value);
+  if (['', 'football', 'soccer', 'sports', 'live sports'].includes(text)) return '';
+  return ({
+    'serie a italy': 'italy serie a', 'italian serie a': 'italy serie a',
+    'premier league england': 'england premier league', 'english premier league': 'england premier league',
+    'turkish super lig': 'turkey super lig', 'super lig': 'turkey super lig',
+    'germany bundesliga': 'german bundesliga', 'bundesliga germany': 'german bundesliga',
+    'ligue 1 france': 'france ligue 1',
+  })[text] || text;
+}
+function competitionsCompatible(a, b) {
+  a = competitionKey(a); b = competitionKey(b);
+  return !a || !b || a === b || a.includes(b) || b.includes(a);
+}
+export function normalizeFixture(meta, provider, catalog, now = Date.now(), aliases = {}) {
+  if (!meta || typeof meta.id !== 'string' || typeof meta.name !== 'string') return null;
+  if (/replay|recap|highlights|full\s*match/i.test(`${meta.id} ${meta.name} ${catalog.id}`)) return null;
+  const names = teamNames(meta);
+  if (!names) return null;
+  const sport = normalizeText([...list(meta.genres), ...list(meta.genre), meta.description || ''].join(' '));
+  if (/\b(basketball|nba|cricket|hockey|nfl|american football|rugby|tennis|baseball|mma|volleyball|esports)\b/.test(sport)) return null;
+  if (!catalog.footballOnly && !/\b(football|soccer)\b/.test(sport)) return null;
+  const [home, away] = names, h = canonicalTeam(home, aliases), a = canonicalTeam(away, aliases);
+  if (!h.key || !a.key || h.key === a.key) return null;
+  const league = competition(meta), start = kickoff(meta);
+  const squad = [...new Set([h.cohort, a.cohort, cohort(league)].filter(Boolean).flatMap(x => x.split(',')))].sort().join(',');
+  const explicitLive = /\bLIVE\b/i.test(meta.releaseInfo || '') || /live now|status:\s*[^\n]*\blive\b/i.test(meta.description || '');
+  const live = Boolean(explicitLive || (catalog.live && (start.time === null || start.time <= now + 2 * MINUTE)));
+  if (start.time !== null && (start.time < now - 8 * HOUR || start.time > now + 8 * DAY)) return null;
+  if (start.time === null && !live) return null;
+  return {
+    provider: provider.key, type: meta.type || catalog.type, id: meta.id,
+    streamId: typeof meta.behaviorHints?.defaultVideoId === 'string' ? meta.behaviorHints.defaultVideoId : meta.id,
+    home, away, pair: [h.key, a.key].sort().join('|'), squad, competition: league,
+    kickoff: start.time, timeQuality: start.quality, day: new Date(start.time ?? now).toISOString().slice(0, 10), live,
+    poster: typeof meta.poster === 'string' ? meta.poster : undefined,
+    background: typeof meta.background === 'string' ? meta.background : undefined,
+    posterShape: meta.posterShape || 'landscape',
+  };
+}
+function compatible(a, b, now) {
+  if (a.pair !== b.pair || a.squad !== b.squad || !competitionsCompatible(a.competition, b.competition)) return false;
+  if (a.kickoff !== null && b.kickoff !== null) return Math.abs(a.kickoff - b.kickoff) <= 30 * MINUTE;
+  const known = a.kickoff ?? b.kickoff;
+  if (known !== null) return (a.kickoff === null ? a.live : b.live) && known <= now + 15 * MINUTE && known >= now - 4 * HOUR;
+  return a.day === b.day && a.live && b.live;
+}
+function encode(value) {
+  let raw = '';
+  for (const byte of new TextEncoder().encode(JSON.stringify(value))) raw += String.fromCharCode(byte);
+  return btoa(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function decode(value) {
+  if (value.length > 2500 || !/^[A-Za-z0-9_-]+$/.test(value)) return null;
+  try {
+    const raw = atob(value.replace(/-/g, '+').replace(/_/g, '/'));
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true, ignoreBOM: false }).decode(Uint8Array.from(raw, x => x.charCodeAt(0))));
+  } catch { return null; }
+}
+function descriptor(group) {
+  const f = group.best;
+  return { p: f.pair, s: f.squad, d: f.day, t: f.kickoff, ...(f.kickoff === null ? { u: `${f.provider}|${f.id}` } : {}) };
+}
+export function groupFixtures(fixtures, now = Date.now()) {
+  const unique = new Map();
+  for (const f of fixtures) {
+    const key = JSON.stringify([f.provider, f.type, f.id]), old = unique.get(key);
+    if (!old) unique.set(key, { ...f });
+    else unique.set(key, { ...(f.timeQuality > old.timeQuality ? f : old), live: old.live || f.live });
+  }
+  const groups = [], buckets = new Map();
+  const ordered = [...unique.values()].sort((a, b) => b.timeQuality - a.timeQuality || (a.kickoff ?? Infinity) - (b.kickoff ?? Infinity) || a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+  for (const f of ordered) {
+    const key = `${f.pair}\n${f.squad}`, possible = buckets.get(key) || [];
+    const matches = possible.filter(g => compatible(g.best, f, now));
+    let group = matches.length === 1 ? matches[0] : null;
+    if (!group) { group = { best: f, refs: [], live: false }; groups.push(group); possible.push(group); buckets.set(key, possible); }
+    group.refs.push(f); group.live ||= f.live;
+  }
+  const ids = new Map();
+  for (const g of groups) { g.id = PREFIX + encode(descriptor(g)); const items = ids.get(g.id) || []; items.push(g); ids.set(g.id, items); }
+  for (const items of ids.values()) if (items.length > 1) for (const g of items) {
+    g.id = PREFIX + encode({ ...descriptor(g), c: competitionKey(g.best.competition), u: `${g.best.provider}|${g.best.id}` });
+  }
+  return groups.sort((a, b) => Number(b.live) - Number(a.live) || (a.best.kickoff ?? now) - (b.best.kickoff ?? now) || a.best.pair.localeCompare(b.best.pair));
+}
+function findGroup(groups, id) {
+  const exact = groups.find(g => g.id === id);
+  if (exact) return exact;
+  const d = id.startsWith(PREFIX) && decode(id.slice(PREFIX.length));
+  if (!d || typeof d.p !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(d.d) || typeof d.s !== 'string') return null;
+  const options = groups.filter(g => {
+    const f = g.best;
+    if (f.pair !== d.p || f.squad !== d.s || (d.c && competitionKey(f.competition) !== d.c)) return false;
+    if (d.u) return g.refs.some(r => `${r.provider}|${r.id}` === d.u);
+    return f.day === d.d && typeof d.t === 'number' && f.kickoff !== null && Math.abs(f.kickoff - d.t) <= 30 * MINUTE;
+  });
+  return options.length === 1 ? options[0] : null;
+}
+export function resourceUrl(manifest, resource, type, id, extras = {}) {
+  const u = new URL(manifest);
+  if (u.protocol !== 'https:' || !u.pathname.endsWith('/manifest.json')) throw new Error('Invalid provider configuration');
+  const extra = Object.entries(extras).map(([k, v]) => `${encodeURIComponent(k)}=${encodeURIComponent(v)}`).join('&');
+  u.pathname = u.pathname.slice(0, -'/manifest.json'.length) + `/${resource}/${encodeURIComponent(type)}/${encodeURIComponent(id)}` + (extra ? `/${extra}` : '') + '.json';
+  return u.toString();
+}
+export function selectCatalogs(provider, manifest) {
+  const result = [];
+  for (const c of list(manifest.catalogs)) {
+    if (!c || typeof c.id !== 'string' || typeof c.type !== 'string') continue;
+    const title = normalizeText(`${c.id} ${c.name || ''}`), extras = list(c.extra);
+    if (/\b(replay|replays|recap|recaps|network|networks|channels|teams|basketball|cricket|american football)\b/.test(title)) continue;
+    if (extras.some(e => e.isRequired && !['genre', 'skip'].includes(e.name))) continue;
+    let footballOnly = /\b(football|soccer)\b/.test(title);
+    const params = {}, genre = extras.find(e => e.name === 'genre');
+    const football = list(genre?.options).find(x => /^(football|soccer)$/i.test(x));
+    if (football) { params.genre = football; footballOnly = true; }
+    const genericLive = provider.key === 'penguplay' && /\blive now\b|\ball (sports|events)\b|\bsports events\b/.test(title);
+    if ((!footballOnly && !genericLive) || (genre?.isRequired && !football)) continue;
+    if (extras.some(e => e.name === 'skip' && e.isRequired)) params.skip = 0;
+    const live = /\blive\b/.test(title) && !/\bupcoming\b/.test(title);
+    const rank = /\b(football|soccer)\b/.test(title) ? 0 : live ? 1 : /\bupcoming\b/.test(title) ? 2 : 3;
+    result.push({ ...c, params, footballOnly, live, rank });
+  }
+  return result.sort((a, b) => a.rank - b.rank).slice(0, 3);
+}
+export function combineStreams(responses) {
+  const streams = [], seen = new Set();
+  for (const { provider, data } of responses) for (const s of list(data?.streams)) {
+    if (!s || typeof s !== 'object' || (!s.url && !s.infoHash && !s.ytId)) continue;
+    if (/^[^\p{L}\p{N}]*(?:note:|tip:|support us|donat)/iu.test(s.name || '')) continue;
+    const signature = JSON.stringify([provider.key, s.url, s.infoHash, s.fileIdx, s.ytId, s.behaviorHints?.proxyHeaders || {}, s.behaviorHints?.headers || {}]);
+    if (seen.has(signature)) continue;
+    seen.add(signature); streams.push({ ...s, name: `${provider.name}${s.name ? ' | ' + s.name : ''}` });
+  }
+  return streams;
+}
+function streamRefs(refs, providers) {
+  const lists = providers.map(p => refs.filter(r => r.provider === p.key)), result = [];
+  for (let i = 0; result.length < 12 && lists.some(l => l[i]); i++) for (const l of lists) if (l[i] && result.length < 12) result.push(l[i]);
+  return result;
+}
+function metaFor(g, providers, timezone) {
+  const f = g.best, names = [...new Set(g.refs.map(r => providers.find(p => p.key === r.provider)?.name).filter(Boolean))];
+  const when = f.kickoff === null ? 'Kickoff time unavailable' : timeFormatter(timezone).format(f.kickoff) + ` (${timezone})`;
+  return {
+    id: g.id, type: 'tv', name: `${f.home} vs ${f.away}`, poster: f.poster, background: f.background, posterShape: f.posterShape,
+    genres: ['Football'], ...(f.kickoff !== null ? { released: new Date(f.kickoff).toISOString() } : {}),
+    releaseInfo: g.live ? 'LIVE' : when,
+    description: [f.competition, when, g.live ? 'Live' : 'Upcoming', `Sources: ${names.join(', ')}`].filter(Boolean).join('\n'),
+    behaviorHints: { defaultVideoId: g.id },
+  };
+}
+
+function json(value, status = 200, maxAge = 0) {
+  return new Response(status === 204 ? null : JSON.stringify(value), { status, headers: {
+    'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type',
+    'Cache-Control': maxAge ? `private, max-age=${maxAge}` : 'no-store',
+    'Referrer-Policy': 'no-referrer', 'X-Content-Type-Options': 'nosniff',
+  } });
+}
+function sameKey(a, b) {
+  if (a.length !== b.length) return false;
+  let different = 0;
+  for (let i = 0; i < a.length; i++) different |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return different === 0;
+}
+
+export function createAddon({ fetcher = (input, init) => fetch(input, init), clock = () => Date.now(), edgeCache = () => typeof caches === 'undefined' ? null : caches.default } = {}) {
+  const memory = new Map(), pending = new Map(), digests = new Map();
+  async function cacheKey(source, origin) {
+    if (!digests.has(source)) {
+      if (digests.size >= 128) digests.delete(digests.keys().next().value);
+      digests.set(source, crypto.subtle.digest('SHA-256', new TextEncoder().encode(VERSION + '\n' + source)).then(b => [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, '0')).join('')));
+    }
+    return new Request(`${origin}/__internal_cache/${await digests.get(source)}`);
+  }
+  async function loadJson(source, ttl, origin, ctx, timeout) {
+    let cached = memory.get(source), key;
+    const cache = edgeCache();
+    if (!cached && ttl && cache) {
+      try { key = await cacheKey(source, origin); const r = await cache.match(key); if (r) cached = await r.json(); } catch {}
+    }
+    if (cached?.freshUntil > clock()) return { data: cached.data, stale: false };
+    if (pending.has(source)) return pending.get(source);
+    const operation = (async () => {
+      const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
+      try {
+        const response = await fetcher(source, { headers: { 'Accept': 'application/json', 'User-Agent': `UnifiedFootball/${VERSION}` }, signal: controller.signal, redirect: 'follow' });
+        if (!response.ok || Number(response.headers.get('content-length')) > 3_000_000) throw new Error();
+        const body = await response.text();
+        if (body.length > 3_000_000) throw new Error();
+        const data = JSON.parse(body);
+        if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error();
+        if (ttl) {
+          const envelope = { data, freshUntil: clock() + ttl, staleUntil: clock() + ttl + 10 * MINUTE };
+          if (memory.size >= 64) memory.delete(memory.keys().next().value);
+          memory.set(source, envelope);
+          if (cache) {
+            key ||= await cacheKey(source, origin);
+            const write = cache.put(key, new Response(JSON.stringify(envelope), { headers: { 'Content-Type': 'application/json', 'Cache-Control': `public, max-age=${Math.ceil((ttl + 10 * MINUTE) / 1000)}` } })).catch(() => {});
+            if (ctx?.waitUntil) ctx.waitUntil(write); else await write;
+          }
+        }
+        return { data, stale: false };
+      } catch {
+        if (cached?.staleUntil > clock()) return { data: cached.data, stale: true };
+        throw new Error('Provider unavailable');
+      } finally { clearTimeout(timer); }
+    })();
+    pending.set(source, operation);
+    try { return await operation; } finally { pending.delete(source); }
+  }
+  async function index(providers, origin, ctx, config, search, fallback = false) {
+    const statuses = [], fixtures = [];
+    await Promise.all(providers.map(async provider => {
+      const status = { provider: provider.name, state: 'unavailable', catalogs: 0, fixtures: 0, stale: false };
+      statuses.push(status);
+      try {
+        const manifest = await loadJson(provider.url, 15 * MINUTE, origin, ctx, config.timeout);
+        if (!manifest.data.id || !Array.isArray(manifest.data.catalogs)) throw new Error();
+        status.stale ||= manifest.stale;
+        let catalogs = selectCatalogs(provider, manifest.data);
+        if (!catalogs.length) { status.state = 'no-football-catalogs'; return; }
+        let successful = 0;
+        await Promise.all(catalogs.map(async catalog => {
+          try {
+            const params = { ...catalog.params }, supportsSkip = list(catalog.extra).some(e => e.name === 'skip');
+            if (search && list(catalog.extra).some(e => e.name === 'search')) params.search = search;
+            const seenPages = new Set();
+            for (let page = 0; page < (supportsSkip && !fallback ? 2 : 1); page++) {
+              if (page) params.skip = 100;
+              const r = await loadJson(resourceUrl(provider.url, 'catalog', catalog.type, catalog.id, params), MINUTE, origin, ctx, config.timeout);
+              if (!Array.isArray(r.data.metas)) throw new Error();
+              if (!page) { successful++; status.catalogs++; }
+              status.stale ||= r.stale;
+              const signature = JSON.stringify(r.data.metas.map(m => m?.id));
+              if (seenPages.has(signature)) break;
+              seenPages.add(signature);
+              for (const meta of r.data.metas.slice(0, 1000)) {
+                const fixture = normalizeFixture(meta, provider, catalog, clock(), config.aliases);
+                if (fixture) { fixtures.push(fixture); status.fixtures++; }
+              }
+              if (r.data.metas.length < 100 || r.data.metas.length > 100) break;
+            }
+          } catch {}
+        }));
+        status.state = successful === catalogs.length ? 'ok' : successful ? 'partial' : 'unavailable';
+      } catch {}
+    }));
+    return { groups: groupFixtures(fixtures, clock()), statuses: statuses.sort((a, b) => providers.findIndex(p => p.name === a.provider) - providers.findIndex(p => p.name === b.provider)) };
+  }
+
+  async function handle(request, env, ctx) {
+    const url = new URL(request.url);
+    if (!['GET', 'HEAD', 'OPTIONS'].includes(request.method)) return json({ error: 'Method not allowed' }, 405);
+    const key = typeof env.INSTALL_KEY === 'string' ? env.INSTALL_KEY : '';
+    if (!/^[A-Za-z0-9_-]{24,128}$/.test(key)) return json({ error: 'Addon configuration incomplete' }, 503);
+    const parts = url.pathname.split('/').slice(1);
+    if (!sameKey(parts.shift() || '', key)) return json({ error: 'Not found' }, 404);
+    if (request.method === 'OPTIONS') return json({}, 204);
+    if (request.method === 'HEAD') return new Response(null, { status: 200, headers: { 'Access-Control-Allow-Origin': '*', 'Cache-Control': 'no-store' } });
+    const providers = PROVIDERS.filter(p => env[p.variable]).map(p => ({ ...p, url: env[p.variable] }));
+    try { for (const p of providers) resourceUrl(p.url, 'catalog', 'tv', 'validate'); }
+    catch { return json({ error: 'Invalid provider configuration' }, 503); }
+    if (!providers.length) return json({ error: 'No providers configured' }, 503);
+    if (parts.join('/') === 'manifest.json') return json({
+      id: 'personal.unified.football', version: VERSION, name: 'Unified Football',
+      description: 'One football fixture, with sources from your configured sports addons.',
+      types: ['tv'], idPrefixes: [PREFIX], resources: ['catalog', 'meta', 'stream'],
+      catalogs: [{ type: 'tv', id: 'football', name: 'Football', extra: [
+        { name: 'search', isRequired: false }, { name: 'skip', isRequired: false },
+        { name: 'genre', isRequired: false, options: ['Live', 'Upcoming'] },
+      ] }], behaviorHints: { adult: false, p2p: false, configurable: false },
+    }, 200, 300);
+    let aliases;
+    try {
+      const raw = JSON.parse(env.TEAM_ALIASES || '{}');
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error();
+      aliases = Object.fromEntries(Object.entries(raw).filter(([, v]) => typeof v === 'string').map(([k, v]) => [normalizeText(k), normalizeText(v)]));
+    } catch { return json({ error: 'Invalid team alias configuration' }, 503); }
+    let timezone = env.TIMEZONE || 'Europe/Berlin';
+    try { timeFormatter(timezone); } catch { timezone = 'Europe/Berlin'; }
+    const config = { aliases, timeout: Math.min(30_000, Math.max(1000, Number(env.UPSTREAM_TIMEOUT_MS) || 25_000)) };
+    if (parts.join('/') === 'status.json') {
+      const r = await index(providers, url.origin, ctx, config);
+      return json({ version: VERSION, fixtures: r.groups.length, providers: r.statuses });
+    }
+    if (!parts.at(-1)?.endsWith('.json')) return json({ error: 'Not found' }, 404);
+    const route = [...parts]; route[route.length - 1] = route.at(-1).slice(0, -5);
+    if (route.length < 3 || route.length > 4) return json({ error: 'Not found' }, 404);
+    let resource, type, id;
+    try { [resource, type, id] = route.slice(0, 3).map(decodeURIComponent); }
+    catch { return json({ error: 'Invalid path' }, 400); }
+    if (type !== 'tv') return json({ error: 'Not found' }, 404);
+    if (resource === 'catalog' && id === 'football') {
+      const extras = new URLSearchParams(route[3] || ''), search = (extras.get('search') || '').trim().slice(0, 100);
+      const r = await index(providers, url.origin, ctx, config, search);
+      const enabled = r.statuses.filter(s => s.state !== 'no-football-catalogs');
+      if (enabled.length && enabled.every(s => s.state === 'unavailable')) return json({ error: 'Providers temporarily unavailable', metas: [] }, 503);
+      let groups = r.groups;
+      if (extras.get('genre') === 'Live') groups = groups.filter(g => g.live);
+      if (extras.get('genre') === 'Upcoming') groups = groups.filter(g => !g.live && g.best.kickoff > clock());
+      if (search) {
+        const terms = normalizeText(search).split(' '), team = canonicalTeam(search, aliases).key;
+        groups = groups.filter(g => g.best.pair.split('|').includes(team) || terms.every(term => normalizeText(g.refs.map(r => `${r.home} ${r.away} ${r.competition}`).join(' ')).includes(term)));
+      }
+      const offset = Number(extras.get('skip') || 0), skip = Number.isSafeInteger(offset) && offset >= 0 ? offset : 0;
+      return json({ metas: groups.slice(skip, skip + 100).map(g => metaFor(g, providers, timezone)), cacheMaxAge: 30, staleRevalidate: 0, staleError: 0 }, 200, 30);
+    }
+    if (!['meta', 'stream'].includes(resource) || !id?.startsWith(PREFIX) || !decode(id.slice(PREFIX.length))) return json({ error: 'Not found' }, 404);
+    const r = await index(providers, url.origin, ctx, config);
+    let group = findGroup(r.groups, id);
+    if (resource === 'stream' || !group) {
+      const d = decode(id.slice(PREFIX.length));
+      if (typeof d?.p === 'string' && d.p.includes('|')) {
+        // Some providers put channels before fixtures and cap their default page.
+        // Search even when another provider already supplied this fixture.
+        const query = (group?.best.home || d.p.split('|')[0]).slice(0, 100);
+        const fallback = await index(providers, url.origin, ctx, config, query, true);
+        const merged = groupFixtures([...r.groups, ...fallback.groups].flatMap(g => g.refs), clock());
+        group = findGroup(merged, id) || group;
+      }
+    }
+    if (!group) return resource === 'stream' ? json({ streams: [], cacheMaxAge: 0 }) : json({ error: 'Fixture no longer available' }, 404);
+    if (resource === 'meta') return json({ meta: { ...metaFor(group, providers, timezone), id, behaviorHints: { defaultVideoId: id } } }, 200, 30);
+    const responses = await Promise.all(streamRefs(group.refs, providers).map(async ref => {
+      const provider = providers.find(p => p.key === ref.provider);
+      try { const response = await loadJson(resourceUrl(provider.url, 'stream', ref.type, ref.streamId), 0, url.origin, ctx, config.timeout); return { provider, data: response.data }; }
+      catch { return { provider, data: { streams: [] } }; }
+    }));
+    return json({ streams: combineStreams(responses), cacheMaxAge: 0, staleRevalidate: 0, staleError: 0 });
+  }
+  return { fetch(request, env = {}, ctx = {}) { return handle(request, env, ctx).catch(() => json({ error: 'Addon temporarily unavailable' }, 500)); } };
+}
+export default createAddon();
