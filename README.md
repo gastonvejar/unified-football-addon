@@ -4,23 +4,27 @@ A private Nuvio addon for Cloudflare Workers. It combines football fixtures and 
 
 ## Current state
 
-Version 0.1.2 is deployed at `https://unified-football.gaston-vejar.workers.dev`. The Cloudflare account's current Workers plan was verified as Free, $0. All 40 automated tests pass. The exact source used for the upload was verified with SHA-256 before deployment.
+Version 0.2.0 is deployed at `https://unified-football.gaston-vejar.workers.dev`. The Cloudflare account's current Workers plan was verified as Free, $0. All 52 automated tests pass. The exact source used for the upload was verified with SHA-256 before deployment.
 
-Live checks on 27 November 2026 returned 223 unique fixtures with all three providers available. Searching for AC Milan returned one Cagliari vs AC Milan entry for 30 November 2026 at 20:45 Europe/Berlin, with all three providers attached. Stream lookup returned Nuvio Live Sports and PenguPlay sources for Werder Bremen vs Borussia Monchengladbach, and Sport Streams sources for Alanyaspor vs Konyaspor. These counts change as provider schedules and sources update.
+The existing private manifest URL and addon ID are preserved. Version 0.2.0 advertises 14 unified catalogs. Each row combines matching football fixtures from the applicable upstream catalogs. Live checks on 27 November 2026 verified all 14 routes, My Teams returned Cagliari vs AC Milan, and Leon vs Cruz Azul returned two replay sources, one from Sport Streams and one from Nuvio Live Sports. See `verification.json` for the check results. Catalog counts change with provider schedules.
 
-PenguPlay's Live TV source was initially disabled. It was enabled using the supplied access token, and the account page confirmed that its configuration had saved. Its football catalogs now participate in the aggregator.
+The new rows are Live Now, Today, My Teams, Upcoming, Football, Recaps & Replays, Today's Recaps & Replays, Yesterday's Recaps & Replays, This Week's Recaps & Replays, Older Recaps & Replays, Recent Recaps & Replays, Premier League Replays, Champions League Replays, and Nations League Replays. The original `football` catalog route remains available.
 
-Nuvio installation and actual video playback remain unverified. Automatic opening of the Nuvio install link was blocked by browser security policy. Paste the private manifest URL supplied in the conversation into Nuvio's Addon URL field and select Install Addon.
+My Teams uses AC Milan and River Plate by default and also includes football fixtures from upstream favorite-team catalogs. Set `FAVORITE_TEAMS` to a comma-separated list to change the local clubs. Dates follow `TIMEZONE`, which defaults to Europe/Berlin. This Week starts on Monday, Older precedes that week, and Recent covers the current local date and the preceding six dates. Recaps and replays are grouped separately from live fixtures. Date-only recordings merge only when the same teams and date identify one match.
+
+PenguPlay's football catalog responded during the final check. Its Live Now catalog timed out, so that provider was reported as partial. Provider failures leave successful catalogs available.
+
+Nuvio fetches changes through the same manifest URL. The version increase lets clients detect the new catalog definitions. If the installed app retains cached rows, restart it or use Refresh Addons once. No new manifest URL is needed. Nuvio video playback remains unverified. The JSON catalog, metadata, and replay source responses were checked on Cloudflare.
 
 ## Behavior
 
-- One Football catalog, with search, pagination and Live/Upcoming filters.
+- Fourteen unified football rows with search and pagination. The original Football route also retains its Live/Upcoming filters.
 - Team aliases, explicit kickoff times and competition information identify matching fixtures.
 - Women's, youth and reserve fixtures stay separate. Uncertain matches stay separate.
 - Sources retain the original stream URL, headers and playback fields, with the provider name added.
 - Providers run in parallel. A failed or slow provider does not suppress successful source lists.
 - Catalogs are cached for one minute, with up to ten minutes of stale data during an outage. Stream URLs are fetched fresh on each opening.
-- Channels, replays, donation links and informational source entries are excluded.
+- Recaps and replays retain their original playback fields. Unrelated TV channels, other sports, donation links and informational source entries are excluded.
 - No video passes through this Worker. Nuvio connects to the returned provider URLs.
 
 ## Deploy
@@ -36,7 +40,7 @@ Create a Worker on the free plan and set these values as encrypted secrets:
 | `NUVIO_SPORTS_MANIFEST` | Your complete Nuvio Live Sports manifest URL. |
 | `PENGUPLAY_MANIFEST` | Your complete PenguPlay manifest URL. Omit if unavailable. |
 
-Optional variables are `TIMEZONE`, which defaults to `Europe/Berlin`, `UPSTREAM_TIMEOUT_MS`, which defaults to 25000, and `TEAM_ALIASES`, a JSON object mapping complete alternate team names to canonical names.
+Optional variables are `FAVORITE_TEAMS`, which defaults to `AC Milan,River Plate`, `TIMEZONE`, which defaults to `Europe/Berlin`, `UPSTREAM_TIMEOUT_MS`, which defaults to 25000, and `TEAM_ALIASES`, a JSON object mapping complete alternate team names to canonical names.
 
 Install this URL in Nuvio after replacing the placeholders:
 
@@ -62,12 +66,12 @@ The test suite uses synthetic protocol responses. It checks fixture matching, ro
 
 ## Limits of this version
 
-- It discovers at most three suitable catalogs per provider and reads up to two 100-item pages per catalog when the provider supports `skip`. A provider's own response cap still applies. Unified search asks upstream catalogs to search and may find fixtures beyond the initial listing.
+- It discovers relevant football, Live Now, Today, Upcoming and favorite-team catalogs. Replay rows combine broad archive catalogs with the matching date or competition catalog. Metadata and source lookup also consult specialized replay catalogs so their entries remain playable. It reads up to two 100-item pages per catalog when the provider supports `skip`. A provider's own response cap still applies. Unified search asks upstream catalogs to search and may find fixtures beyond the initial listing.
 - Stream requests perform a targeted search across the relevant upstream catalogs even when a fixture already exists in the default listing. Metadata requests also search if the fixture is missing.
 - It queries up to twelve source entries per match, sharing those requests across providers before adding further entries from the same provider.
 - Matching uses conservative aliases. Add an alias when two providers use unrelated names for the same team. Provider feeds can have incorrect times or descriptions; ambiguous entries may remain separate.
 - It does not add match-to-channel schedules, extract sources from web players, or bypass provider restrictions. It needs providers to return standard playable stream objects.
-- Live catalog and stream lookup checks succeeded on Cloudflare. Actual Nuvio video playback still needs verification. Streams tied to a requester's IP address may need a different deployment approach.
+- Live catalog, replay metadata and replay stream lookup checks succeeded on Cloudflare. Actual Nuvio video playback still needs verification. Streams tied to a requester's IP address may need a different deployment approach.
 
 ## Reference documentation
 

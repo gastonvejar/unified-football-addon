@@ -1,60 +1,69 @@
 {
-  "version": "0.1.2",
+  "version": "0.2.0",
   "worker_origin": "https://unified-football.gaston-vejar.workers.dev",
   "worker_name": "unified-football",
-  "deployment_short_id": "2d541c44",
+  "deployment_short_id": "3d22e956",
   "plan": "Free",
-  "monthly_plan_price_usd": 0,
-  "source_sha256": "3c8fdc77b4d833bb2ac732f91011c24858907686c4cff7171801a55c489db332",
+  "manifest_url_changed": false,
+  "addon_id": "personal.unified.football",
+  "legacy_football_route_preserved": true,
+  "source_sha256": "57411127baa093c05280af07d5b1569f24354a4567e0800c6e89b52bf7d7964a",
   "checked_on": "2026-11-27",
-  "catalog_fixture_count_at_check": 223,
+  "catalogs_verified": 14,
+  "catalog_first_page_counts_at_check": {
+    "football-live": 13,
+    "football-today": 55,
+    "football-my-teams": 1,
+    "football-upcoming": 100,
+    "football": 100,
+    "football-replays": 100,
+    "football-replays-today": 94,
+    "football-replays-yesterday": 90,
+    "football-replays-this-week": 100,
+    "football-replays-older": 100,
+    "football-replays-recent": 100,
+    "football-replays-premier-league": 50,
+    "football-replays-ucl": 100,
+    "football-replays-nations-league": 100
+  },
+  "catalog_count_note": "Counts vary with upstream feeds. Counts of 100 indicate a full first page, not a total.",
+  "default_favorite_teams": [
+    "AC Milan",
+    "River Plate"
+  ],
+  "timezone": "Europe/Berlin",
+  "live_status_fixture_count_at_final_check": 184,
   "providers": [
     {
       "name": "Sport Streams",
       "state": "ok",
-      "catalogs": 1,
-      "fixture_entries": 20
+      "catalogs": 3
     },
     {
       "name": "Nuvio Live Sports",
       "state": "ok",
-      "catalogs": 3,
-      "fixture_entries": 102
+      "catalogs": 4
     },
     {
       "name": "PenguPlay",
-      "state": "ok",
-      "catalogs": 2,
-      "fixture_entries": 188
+      "state": "partial",
+      "catalogs": 1,
+      "note": "Football responded. Live Now timed out."
     }
   ],
-  "milan_lookup": {
-    "match": "Cagliari vs AC Milan",
-    "kickoff": "2026-11-30T19:45:00Z",
-    "providers": [
-      "Nuvio Live Sports",
-      "PenguPlay",
-      "Sport Streams"
-    ]
+  "my_teams_check": [
+    "Cagliari vs AC Milan"
+  ],
+  "replay_check": {
+    "match": "Leon vs Cruz Azul",
+    "metadata_verified": true,
+    "provider_counts": {
+      "Sport Streams": 1,
+      "Nuvio Live Sports": 1
+    }
   },
-  "stream_checks": [
-    {
-      "match": "Werder Bremen vs Borussia Monchengladbach",
-      "provider_counts": {
-        "Nuvio Live Sports": 1,
-        "PenguPlay": 2
-      }
-    },
-    {
-      "match": "Alanyaspor vs Konyaspor",
-      "provider_counts": {
-        "Sport Streams": 3
-      }
-    }
-  ],
-  "automated_tests_passed": 40,
-  "automated_tests_total": 40,
-  "nuvio_installed": false,
+  "automated_tests_passed": 52,
+  "automated_tests_total": 52,
   "nuvio_playback_verified": false,
-  "remaining_step": "Manually paste the private manifest URL into Nuvio and install the addon."
+  "client_refresh_note": "The existing URL and addon ID are unchanged. An app with cached catalog definitions may need Refresh Addons or a restart."
 }
