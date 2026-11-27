@@ -1,0 +1,306 @@
+import assert from 'node:assert/strict';
+const { normalizeText, canonicalTeam, normalizeFixture, groupFixtures, resourceUrl, selectCatalogs, combineStreams, createAddon } = await import(new URL('../src/worker.mjs', import.meta.url).href + '?test=' + Date.now());
+
+const NOW = Date.parse('2026-11-27T17:10:00Z');
+const KEY = 'test-install-key-at-least-32-characters';
+const BASE = `https://addon.example/${KEY}`;
+const S = { key: 'sportstreams', name: 'Sport Streams' };
+const N = { key: 'nuviosports', name: 'Nuvio Live Sports' };
+const P = { key: 'penguplay', name: 'PenguPlay' };
+const CAT = { id: 'football', type: 'tv', footballOnly: true, live: false };
+const urls = { s: 'https://sport.example/private-s/manifest.json', n: 'https://nuvio.example/private-n/manifest.json', p: 'https://pengu.example/%7B%22auth_token%22%3A%22private-p%22%7D/manifest.json' };
+const ENV = { INSTALL_KEY: KEY, SPORT_STREAMS_MANIFEST: urls.s, NUVIO_SPORTS_MANIFEST: urls.n, PENGUPLAY_MANIFEST: urls.p, TIMEZONE: 'Europe/Berlin' };
+const first = { id: 'streamed:fixture-a', type: 'sport', name: 'Milan vs Inter', releaseInfo: '27 Nov 2026 · 17:00 UTC', description: 'Live now', poster: 'https://images.example/milan.jpg' };
+const second = { id: 'nuvio_sport_fixture-a', type: 'tv', name: '🔴 AC Milan vs Internazionale', team1: { name: 'AC Milan' }, team2: { name: 'Internazionale' }, released: '2026-11-27T17:00:00.000Z', genres: ['FOOTBALL'], releaseInfo: 'LIVE', description: 'League: Serie A Italy' };
+const third = { ...second, id: 'pp-live:fixture-a' };
+const f = (meta = first, provider = S, catalog = CAT, now = NOW) => normalizeFixture(meta, provider, catalog, now);
+const response = data => new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json' } });
+const request = (path, init) => new Request(`${BASE}/${path}`, init);
+const read = async (app, path, env = ENV) => (await app.fetch(request(path), env)).json();
+
+function harness({ penguEnabled = false, intercept, cache } = {}) {
+  const calls = []; let now = NOW;
+  const manifests = {
+    'sport.example': { id: 'sport', catalogs: [{ type: 'sport', id: 'sports_football', name: 'Football', extra: [{ name: 'search' }] }] },
+    'nuvio.example': { id: 'nuvio', catalogs: [{ type: 'tv', id: 'nuvio_sports_live', name: 'Live Now', extra: [{ name: 'genre', options: ['Football', 'Basketball'] }, { name: 'search' }] }] },
+    'pengu.example': { id: 'pengu', catalogs: penguEnabled ? [{ type: 'tv', id: 'pp_football', name: 'Football', extra: [{ name: 'search' }] }] : [] },
+  };
+  const payloads = { 'sport.example': first, 'nuvio.example': second, 'pengu.example': third };
+  const fetcher = async (url, options) => {
+    const u = new URL(url); calls.push(u);
+    const override = await intercept?.(u, options, calls);
+    if (override !== undefined) return override;
+    if (u.pathname.endsWith('/manifest.json')) return response(manifests[u.host]);
+    if (u.pathname.includes('/catalog/')) return response({ metas: [payloads[u.host]] });
+    if (u.pathname.includes('/stream/')) return response({ streams: [{ name: 'HD', title: 'Original source', url: `https://video.example/${u.host}.m3u8`, behaviorHints: { notWebReady: true, proxyHeaders: { request: { Referer: 'https://referer.example/', 'User-Agent': 'provider-user-agent' }, response: { 'Access-Control-Allow-Origin': '*' } } } }] });
+    return new Response('missing', { status: 404 });
+  };
+  return { app: createAddon({ fetcher, clock: () => now, edgeCache: () => cache || null }), calls, manifests, payloads, setNow: value => { now = value; } };
+}
+
+export async function runTests() {
+  const results = [];
+  async function test(name, body) {
+    try { await body(); results.push({ name, passed: true }); }
+    catch (error) { results.push({ name, passed: false, error: error.message, stack: error.stack?.split('\n').slice(0, 4).join('\n') }); }
+  }
+  await test('Provider-specific IDs merge into one fixture', () => {
+    const groups = groupFixtures([f(), f(second, N), f(third, P)], NOW);
+    assert.equal(groups.length, 1); assert.equal(groups[0].refs.length, 3);
+  });
+  await test('Actual UTC prose and structured timestamps agree', () => {
+    assert.equal(f().kickoff, Date.parse('2026-11-27T17:00:00Z'));
+    assert.equal(f().kickoff, f(second, N).kickoff);
+  });
+  await test('Women and youth fixtures stay separate', () => {
+    const women = { ...second, id: 'women', team1: { name: 'AC Milan Women' }, team2: { name: 'Inter Women' } };
+    const youth = { ...second, id: 'youth', team1: { name: 'AC Milan U19' }, team2: { name: 'Inter U19' } };
+    assert.equal(groupFixtures([f(), f(women, N), f(youth, N)], NOW).length, 3);
+  });
+  await test('Women in league metadata are preserved', () => {
+    const women = { ...second, id: 'women-league', description: "League: Women's Serie A" };
+    assert.equal(groupFixtures([f(), f(women, N)], NOW).length, 2);
+  });
+  await test('Different dates and separate kickoffs do not merge', () => {
+    const later = { ...second, id: 'later', released: '2026-11-27T20:00:00Z' };
+    const tomorrow = { ...second, id: 'tomorrow', released: '2026-11-28T17:00:00Z' };
+    assert.equal(groupFixtures([f(), f(later, N), f(tomorrow, N)], NOW).length, 3);
+  });
+  await test('Different competitions receive distinct IDs', () => {
+    const a = f({ ...second, id: 'one', description: 'League: Cup A' }, N);
+    const b = f({ ...second, id: 'two', description: 'League: Cup B' }, N);
+    const groups = groupFixtures([a, b], NOW);
+    assert.equal(groups.length, 2); assert.notEqual(groups[0].id, groups[1].id);
+  });
+  await test('Undated live source joins an unambiguous dated fixture', () => {
+    const live = f({ ...first, releaseInfo: 'LIVE' });
+    assert.equal(groupFixtures([live, f(second, N)], NOW).length, 1);
+  });
+  await test('Undated live source cannot attach ambiguously', () => {
+    const a = f({ ...second, id: 'a', released: '2026-11-27T15:00:00Z' }, N);
+    const b = f({ ...second, id: 'b', released: '2026-11-27T17:00:00Z' }, N);
+    assert.equal(groupFixtures([a, b, f({ ...first, releaseInfo: 'LIVE' })], NOW).length, 3);
+  });
+  await test('Live fixtures can merge across UTC midnight', () => {
+    const now = Date.parse('2026-11-28T00:15:00Z');
+    const a = f({ ...second, released: '2026-11-27T23:45:00Z' }, N, CAT, now);
+    const b = f({ ...first, releaseInfo: 'LIVE' }, S, CAT, now);
+    assert.equal(groupFixtures([a, b], now).length, 1);
+  });
+  await test('Channels, replays and other sports are excluded', () => {
+    assert.equal(f({ ...first, name: 'Sky Sports Football' }), null);
+    assert.equal(f({ ...first, name: 'Milan vs Inter Replay' }), null);
+    assert.equal(f({ ...first, genres: 'Basketball' }), null);
+    assert.equal(f({ ...first, released: '2026-11-10T17:00:00Z' }), null);
+  });
+  await test('Unzoned kickoff clocks are not interpreted as UTC', () => {
+    assert.equal(f({ ...first, releaseInfo: '27 Nov 2026 17:00', description: '' }), null);
+  });
+  await test('Catalog duplicates retain the live status', () => {
+    const quiet = f(second, N); quiet.live = false;
+    const live = { ...quiet, live: true };
+    const groups = groupFixtures([quiet, live], NOW);
+    assert.equal(groups.length, 1); assert.equal(groups[0].refs.length, 1); assert.equal(groups[0].live, true);
+  });
+  await test('IDs survive losing one source and changing response order', () => {
+    const a = f(), b = f(second, N);
+    assert.equal(groupFixtures([a, b], NOW)[0].id, groupFixtures([b], NOW)[0].id);
+    assert.equal(groupFixtures([a, b], NOW)[0].id, groupFixtures([b, a], NOW)[0].id);
+  });
+  await test('Name aliases preserve squad qualifiers', () => {
+    assert.equal(canonicalTeam('Milan').key, canonicalTeam('AC Milan').key);
+    assert.equal(canonicalTeam('Milan Women').cohort, 'women');
+    assert.equal(canonicalTeam('Milan B').cohort, 'reserves');
+  });
+  await test('Encoded configuration, IDs and manifest query parameters survive routing', () => {
+    const u = new URL(resourceUrl(urls.p + '?account=test', 'stream', 'tv', 'pp-live:a/b:c'));
+    assert.ok(u.pathname.includes('%7B%22auth_token%22'));
+    assert.ok(u.pathname.endsWith('/stream/tv/pp-live%3Aa%2Fb%3Ac.json'));
+    assert.equal(u.search, '?account=test');
+  });
+  await test('Catalog discovery skips replays and channels and applies football filter', () => {
+    const result = selectCatalogs(N, { catalogs: [
+      { id: 'live', type: 'tv', extra: [{ name: 'genre', options: ['Football', 'Basketball'] }] },
+      { id: 'football_replays', type: 'tv' }, { id: 'networks', type: 'tv' },
+    ] });
+    assert.equal(result.length, 1); assert.equal(result[0].params.genre, 'Football');
+  });
+  await test('Stream headers and playback fields survive deduplication', () => {
+    const source = { name: 'HD', url: 'https://video.example/one', custom: { data: 1 }, behaviorHints: { proxyHeaders: { request: { Referer: 'https://ref.example/' } } } };
+    const differentHeaders = { ...source, behaviorHints: { proxyHeaders: { request: { Referer: 'https://other.example/' } } } };
+    const streams = combineStreams([{ provider: S, data: { streams: [source, source, differentHeaders] } }]);
+    assert.equal(streams.length, 2); assert.deepEqual(streams[0].behaviorHints, source.behaviorHints); assert.deepEqual(streams[0].custom, source.custom);
+    assert.ok(streams[0].name.startsWith('Sport Streams |'));
+  });
+  await test('Donation links and informational entries are not playable sources', () => {
+    assert.equal(combineStreams([{ provider: S, data: { streams: [
+      { name: 'Support Us', externalUrl: 'https://donate.example/' },
+      { name: 'Note: Starts in 6 min', url: 'https://note.example/' },
+      { name: 'Tip: Use an external player', url: 'https://tip.example/' },
+    ] } }]).length, 0);
+  });
+  await test('Manifest exposes exactly one catalog and no provider credentials', async () => {
+    const h = harness(), manifest = await read(h.app, 'manifest.json');
+    assert.equal(manifest.catalogs.length, 1); assert.ok(manifest.resources.includes('stream'));
+    assert.ok(!JSON.stringify(manifest).includes('private-')); assert.equal(h.calls.length, 0);
+  });
+  await test('Authentication blocks upstream requests and CORS preflight has no body', async () => {
+    const h = harness();
+    assert.equal((await h.app.fetch(new Request('https://addon.example/wrong/manifest.json'), ENV)).status, 404);
+    assert.equal(h.calls.length, 0);
+    const r = await h.app.fetch(request('manifest.json', { method: 'OPTIONS' }), ENV);
+    assert.equal(r.status, 204); assert.equal(await r.text(), ''); assert.equal(r.headers.get('Access-Control-Allow-Origin'), '*');
+    assert.equal((await h.app.fetch(request('manifest.json'), {})).status, 503);
+    assert.equal((await h.app.fetch(request('manifest.json', { method: 'POST' }), ENV)).status, 405);
+  });
+  await test('End-to-end catalog, metadata and both providers stream list', async () => {
+    const h = harness(), catalog = await read(h.app, 'catalog/tv/football.json');
+    assert.equal(catalog.metas.length, 1);
+    const id = encodeURIComponent(catalog.metas[0].id), meta = await read(h.app, `meta/tv/${id}.json`);
+    assert.equal(meta.meta.behaviorHints.defaultVideoId, catalog.metas[0].id);
+    const streams = await read(h.app, `stream/tv/${id}.json`);
+    assert.equal(streams.streams.length, 2); assert.ok(streams.streams.some(s => s.name.startsWith('Nuvio Live Sports')));
+    assert.equal(streams.streams[0].behaviorHints.proxyHeaders.request['User-Agent'], 'provider-user-agent');
+  });
+  await test('PenguPlay with no advertised catalogs is reported without breaking the catalog', async () => {
+    const h = harness(), status = await read(h.app, 'status.json');
+    assert.equal(status.fixtures, 1); assert.equal(status.providers[2].state, 'no-football-catalogs');
+  });
+  await test('Third provider participates when its live football catalog is enabled', async () => {
+    const h = harness({ penguEnabled: true }), catalog = await read(h.app, 'catalog/tv/football.json');
+    const streams = await read(h.app, `stream/tv/${encodeURIComponent(catalog.metas[0].id)}.json`);
+    assert.equal(streams.streams.length, 3); assert.ok(streams.streams.some(s => s.name.startsWith('PenguPlay')));
+  });
+  await test('A failing stream provider does not hide other provider streams', async () => {
+    const h = harness({ intercept: u => u.host === 'sport.example' && u.pathname.includes('/stream/') ? new Response('failed', { status: 502 }) : undefined });
+    const c = await read(h.app, 'catalog/tv/football.json'), s = await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`);
+    assert.equal(s.streams.length, 1); assert.ok(s.streams[0].name.startsWith('Nuvio Live Sports'));
+  });
+  await test('A failing catalog provider leaves the other fixtures visible', async () => {
+    const h = harness({ intercept: u => u.host === 'sport.example' ? new Response('<html>private-s</html>', { status: 502 }) : undefined });
+    const c = await read(h.app, 'catalog/tv/football.json');
+    assert.equal(c.metas.length, 1); assert.ok(!JSON.stringify(c).includes('private-s'));
+  });
+  await test('Expiring stream URLs are requested fresh on every opening', async () => {
+    let serial = 0;
+    const h = harness({ intercept: u => u.pathname.includes('/stream/') ? response({ streams: [{ url: `https://video.example/token-${++serial}` }] }) : undefined });
+    const c = await read(h.app, 'catalog/tv/football.json'), path = `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`;
+    const a = await read(h.app, path), b = await read(h.app, path);
+    assert.notEqual(a.streams[0].url, b.streams[0].url);
+    assert.equal((await h.app.fetch(request(path), ENV)).headers.get('Cache-Control'), 'no-store');
+  });
+  await test('Catalog caching serves a short outage and marks stale data', async () => {
+    let down = false;
+    const h = harness({ intercept: u => down && u.pathname.includes('/catalog/') ? new Response('down', { status: 502 }) : undefined });
+    await read(h.app, 'catalog/tv/football.json'); down = true; h.setNow(NOW + 61_000);
+    const status = await read(h.app, 'status.json');
+    assert.equal(status.fixtures, 1); assert.ok(status.providers[0].stale);
+    h.setNow(NOW + 12 * 60_000);
+    assert.equal((await h.app.fetch(request('catalog/tv/football.json'), ENV)).status, 503);
+  });
+  await test('Search escaping, aliases and unified pagination work', async () => {
+    const h = harness();
+    assert.equal((await read(h.app, 'catalog/tv/football/search=AC%20Milan.json')).metas.length, 1);
+    assert.equal((await read(h.app, 'catalog/tv/football/skip=100.json')).metas.length, 0);
+    assert.equal((await read(h.app, 'catalog/tv/football/genre=Upcoming.json')).metas.length, 0);
+    await read(h.app, 'catalog/tv/football/search=A%26B.json');
+    assert.ok(h.calls.some(u => decodeURIComponent(u.pathname).includes('search=A&B')));
+    assert.ok(h.calls.some(u => u.pathname.includes('search=A%26B')));
+  });
+  await test('Edge cache shares catalog data across instances with opaque cache keys', async () => {
+    const store = new Map();
+    const cache = { match: async key => store.get(key.url)?.clone(), put: async (key, r) => { store.set(key.url, r.clone()); } };
+    const a = harness({ cache }); await read(a.app, 'catalog/tv/football.json');
+    const b = harness({ cache }); const c = await read(b.app, 'catalog/tv/football.json');
+    assert.equal(c.metas.length, 1); assert.equal(b.calls.length, 0);
+    assert.ok([...store.keys()].every(k => !k.includes('private-') && !k.includes(KEY)));
+  });
+  await test('Malformed IDs cannot trigger upstream requests', async () => {
+    const h = harness();
+    assert.equal((await h.app.fetch(request('stream/tv/uf%3Ainvalid!.json'), ENV)).status, 404);
+    assert.equal(h.calls.length, 0);
+  });
+  await test('Stream requests from different providers run concurrently', async () => {
+    let active = 0, maximum = 0;
+    const h = harness({ penguEnabled: true, intercept: async u => {
+      if (!u.pathname.includes('/stream/')) return;
+      active++; maximum = Math.max(maximum, active);
+      await new Promise(resolve => setTimeout(resolve, 5)); active--;
+    } });
+    const c = await read(h.app, 'catalog/tv/football.json');
+    await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`);
+    assert.equal(maximum, 3);
+  });
+  await test('A slow provider is aborted and another provider still returns streams', async () => {
+    const h = harness({ intercept: (u, options) => {
+      if (u.host !== 'sport.example' || !u.pathname.includes('/stream/')) return;
+      return new Promise((resolve, reject) => options.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+    } });
+    const c = await read(h.app, 'catalog/tv/football.json');
+    const s = await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`, { ...ENV, UPSTREAM_TIMEOUT_MS: '1000' });
+    assert.equal(s.streams.length, 1); assert.ok(s.streams[0].name.startsWith('Nuvio Live Sports'));
+  });
+  await test('Malformed catalog JSON fails without exposing private provider URLs', async () => {
+    const h = harness({ intercept: u => u.pathname.includes('/catalog/') ? new Response('<html>private-s private-n private-p</html>') : undefined });
+    const r = await h.app.fetch(request('catalog/tv/football.json'), ENV);
+    assert.equal(r.status, 503); assert.ok(!(await r.text()).includes('private-'));
+  });
+  await test('Upstream optional pagination collects its second page', async () => {
+    const h = harness({ intercept: u => {
+      if (u.host !== 'sport.example' || !u.pathname.includes('/catalog/')) return;
+      if (u.pathname.includes('skip=100')) return response({ metas: [{ ...first, id: 'extra', name: 'Cagliari vs AC Milan' }] });
+      return response({ metas: Array.from({ length: 100 }, (_, i) => ({ ...first, id: `source-${i}` })) });
+    } });
+    h.manifests['sport.example'].catalogs[0].extra.push({ name: 'skip' });
+    const c = await read(h.app, 'catalog/tv/football.json');
+    assert.equal(c.metas.length, 2); assert.ok(h.calls.some(u => u.pathname.includes('skip=100')));
+  });
+  await test('Opening a fixture finds a second provider hidden by its default catalog cap', async () => {
+    const h = harness({ intercept: u => {
+      if (u.host === 'nuvio.example' && u.pathname.includes('/catalog/') && !u.pathname.includes('search=')) return response({ metas: [] });
+    } });
+    const c = await read(h.app, 'catalog/tv/football.json');
+    assert.equal(c.metas.length, 1); assert.ok(!c.metas[0].description.includes('Nuvio Live Sports'));
+    const s = await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`);
+    assert.equal(s.streams.length, 2); assert.ok(s.streams.some(stream => stream.name.startsWith('Nuvio Live Sports')));
+  });
+  await test('Targeted lookup preserves an undated live fixture ID when a dated source is found', async () => {
+    const h = harness({ intercept: u => {
+      if (u.host === 'nuvio.example' && u.pathname.includes('/catalog/') && !u.pathname.includes('search=')) return response({ metas: [] });
+    } });
+    h.payloads['sport.example'] = { ...first, releaseInfo: 'LIVE' };
+    const c = await read(h.app, 'catalog/tv/football.json');
+    const s = await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`);
+    assert.equal(s.streams.length, 2);
+  });
+  await test('Accented team names normalize consistently', () => {
+    assert.equal(normalizeText('Straße'), 'strasse');
+    assert.equal(normalizeText('Sønderjyske'), 'soenderjyske');
+    assert.equal(normalizeText('Wisła Płock'), 'wisla plock');
+    assert.equal(normalizeText('Kasımpaşa'), 'kasimpasa');
+  });
+  await test('A generic live catalog cannot mark a future kickoff live', () => {
+    const future = f({ ...second, released: '2026-11-27T20:00:00Z', releaseInfo: '20:00', description: 'League: Football' }, N, { ...CAT, live: true });
+    assert.equal(future.live, false);
+  });
+  await test('PenguPlay catalog discovery excludes unrelated sports', () => {
+    const catalogs = selectCatalogs(P, { catalogs: [
+      { id: 'pp-live-now', type: 'tv', name: 'Live Now - TV' },
+      { id: 'pp-live-football', type: 'tv', name: 'Soccer - TV' },
+      { id: 'pp-live-hockey', type: 'tv', name: 'Hockey - TV' },
+      { id: 'pp-live-tennis', type: 'tv', name: 'Tennis - TV' },
+    ] });
+    assert.deepEqual(catalogs.map(c => c.id), ['pp-live-football', 'pp-live-now']);
+  });
+  await test('Targeted lookup searches the live catalog when the football catalog contains only channels', async () => {
+    const h = harness({ intercept: u => {
+      if (u.host !== 'nuvio.example' || !u.pathname.includes('/catalog/')) return;
+      if (u.pathname.includes('nuvio_sports_football') || !u.pathname.includes('search=')) return response({ metas: [] });
+    } });
+    h.manifests['nuvio.example'].catalogs.unshift({ id: 'nuvio_sports_football', type: 'tv', name: 'Soccer', extra: [{ name: 'search' }] });
+    const c = await read(h.app, 'catalog/tv/football.json');
+    const s = await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`);
+    assert.equal(s.streams.length, 2);
+  });
+  return { total: results.length, passed: results.filter(r => r.passed).length, failed: results.filter(r => !r.passed), results };
+}
