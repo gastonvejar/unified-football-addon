@@ -139,9 +139,12 @@ export async function runTests() {
       { name: 'Tip: Use an external player', url: 'https://tip.example/' },
     ] } }]).length, 0);
   });
-  await test('Manifest exposes exactly one catalog and no provider credentials', async () => {
+  await test('Manifest keeps its identity and exposes unified rows without provider credentials', async () => {
     const h = harness(), manifest = await read(h.app, 'manifest.json');
-    assert.equal(manifest.catalogs.length, 1); assert.ok(manifest.resources.includes('stream'));
+    assert.equal(manifest.id, 'personal.unified.football');
+    assert.equal(manifest.version, '0.2.0');
+    assert.equal(manifest.catalogs.length, 14); assert.ok(manifest.resources.includes('stream'));
+    for (const id of ['football', 'football-live', 'football-today', 'football-upcoming', 'football-my-teams', 'football-replays']) assert.ok(manifest.catalogs.some(c => c.id === id));
     assert.ok(!JSON.stringify(manifest).includes('private-')); assert.equal(h.calls.length, 0);
   });
   await test('Authentication blocks upstream requests and CORS preflight has no body', async () => {
@@ -289,6 +292,8 @@ export async function runTests() {
       { id: 'pp-live-football', type: 'tv', name: 'Soccer - TV' },
       { id: 'pp-live-hockey', type: 'tv', name: 'Hockey - TV' },
       { id: 'pp-live-tennis', type: 'tv', name: 'Tennis - TV' },
+      { id: 'pp-live-entertainment', type: 'tv', name: 'Entertainment - TV' },
+      { id: 'pp-live-news', type: 'tv', name: 'News - TV' },
     ] });
     assert.deepEqual(catalogs.map(c => c.id), ['pp-live-football', 'pp-live-now']);
   });
@@ -301,6 +306,125 @@ export async function runTests() {
     const c = await read(h.app, 'catalog/tv/football.json');
     const s = await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`);
     assert.equal(s.streams.length, 2);
+  });
+  await test('Discovery combines generic live, today and favorite feeds with football feeds', () => {
+    const catalogs = selectCatalogs(S, { catalogs: [
+      { id: 'sports_live', name: 'Live Now', type: 'sport' },
+      { id: 'sports_today', name: 'Today', type: 'sport' },
+      { id: 'sports_football', name: 'Football', type: 'sport' },
+      { id: 'sports_hockey', name: 'Hockey', type: 'sport' },
+    ] });
+    assert.equal(catalogs.length, 3);
+    assert.deepEqual(new Set(catalogs.map(c => c.category)), new Set(['live', 'today', 'football']));
+    assert.equal(selectCatalogs(N, { catalogs: [{ id: 'nuvio_sports_teams', type: 'tv', name: 'Your Teams' }] })[0].category, 'teams');
+  });
+  await test('Archived recordings merge by teams and date without joining live matches', () => {
+    const recapCatalog = { ...CAT, id: 'sports_recaps', footballOnly: false, archive: true, category: 'replays' };
+    const replayCatalog = { ...CAT, id: 'nuvio_sports_replays_football', archive: true, category: 'replays' };
+    const recap = f({ ...first, id: 'recap:milan', genres: ['football', 'Recap'], releaseInfo: '27 Nov 2026', description: 'Recorded 27 Nov 2026' }, S, recapCatalog);
+    const replay = f({ ...second, id: 'replay:milan' }, N, replayCatalog);
+    const groups = groupFixtures([recap, replay, f()], NOW);
+    assert.equal(groups.length, 2);
+    assert.equal(groups.find(g => g.best.archive).refs.length, 2);
+    assert.notEqual(groups[0].id, groups[1].id);
+  });
+  await test('Replays keep older dates and different days stay separate', () => {
+    const catalog = { ...CAT, archive: true, category: 'replays' };
+    const older = f({ ...second, id: 'old-recording', released: '2025-01-01T17:00:00Z' }, N, catalog);
+    const another = f({ ...second, id: 'other-recording', released: '2025-01-02T17:00:00Z' }, N, catalog);
+    assert.ok(older); assert.equal(groupFixtures([older, another], NOW).length, 2);
+  });
+  await test('A date-only recap cannot join two different kickoffs for the same teams', () => {
+    const catalog = { ...CAT, archive: true, category: 'replays' };
+    const early = f({ ...second, id: 'early', released: '2026-11-27T10:00:00Z' }, N, catalog);
+    const late = f({ ...second, id: 'late', released: '2026-11-27T18:00:00Z' }, N, catalog);
+    const dateOnly = f({ ...first, id: 'date-only', releaseInfo: '27 Nov 2026', description: '' }, S, catalog);
+    assert.equal(groupFixtures([early, late, dateOnly], NOW).length, 3);
+  });
+  await test('Today uses the configured timezone across UTC midnight', async () => {
+    const h = harness(); h.setNow(Date.parse('2026-11-27T23:30:00Z'));
+    h.payloads['sport.example'] = { ...first, releaseInfo: '27 Nov 2026 22:30 UTC', description: '' };
+    h.payloads['nuvio.example'] = { ...second, released: '2026-11-27T23:15:00Z' };
+    const today = await read(h.app, 'catalog/tv/football-today.json');
+    assert.equal(today.metas.length, 1);
+    assert.equal(today.metas[0].released, '2026-11-27T23:15:00.000Z');
+  });
+  await test('Today includes an earlier fixture from the same local calendar day', async () => {
+    const h = harness();
+    h.payloads['sport.example'] = { ...first, releaseInfo: '27 Nov 2026 06:00 UTC', description: '' };
+    h.payloads['nuvio.example'] = { ...second, released: '2026-11-27T06:00:00Z', releaseInfo: '', description: '' };
+    assert.equal((await read(h.app, 'catalog/tv/football-today.json')).metas.length, 1);
+  });
+  await test('Live and Upcoming remain distinct rows with shared fixture IDs', async () => {
+    const h = harness();
+    h.payloads['nuvio.example'] = { ...second, id: 'tomorrow', released: '2026-11-28T17:00:00Z', releaseInfo: '', description: '' };
+    const all = await read(h.app, 'catalog/tv/football.json');
+    const live = await read(h.app, 'catalog/tv/football-live.json');
+    const upcoming = await read(h.app, 'catalog/tv/football-upcoming.json');
+    assert.equal(live.metas.length, 1); assert.equal(upcoming.metas.length, 1);
+    assert.ok(all.metas.some(m => m.id === live.metas[0].id));
+    assert.ok(all.metas.some(m => m.id === upcoming.metas[0].id));
+  });
+  await test('My Teams combines configured clubs and upstream favorites', async () => {
+    const h = harness();
+    h.manifests['nuvio.example'].catalogs.push({ id: 'nuvio_sports_teams', name: 'Your Teams', type: 'tv' });
+    h.payloads['nuvio.example'] = { ...second, id: 'favorite', team1: { name: 'Brest' }, team2: { name: 'Paris FC' } };
+    const teams = await read(h.app, 'catalog/tv/football-my-teams.json');
+    assert.equal(teams.metas.length, 2);
+    const h2 = harness();
+    assert.equal((await read(h2.app, 'catalog/tv/football-my-teams.json', { ...ENV, FAVORITE_TEAMS: 'River Plate' })).metas.length, 0);
+  });
+  await test('Replay discovery applies required skip and preserves date and league catalogs', () => {
+    const manifest = { catalogs: [
+      { id: 'replays_football', type: 'tv', name: 'Football Replays', extra: [{ name: 'skip', isRequired: true }] },
+      { id: 'replays_football_today', type: 'tv', name: "Today's Replays" },
+      { id: 'replays_football_premier_league', type: 'tv', name: 'Premier League' },
+    ] };
+    const today = selectCatalogs(N, manifest, 'football-replays-today');
+    assert.equal(today.length, 2); assert.equal(today[0].params.skip, 0);
+    assert.equal(selectCatalogs(N, manifest, 'archive-lookup').length, 3);
+    assert.equal(selectCatalogs(N, manifest).length, 0);
+  });
+  await test('Unified replay rows return merged sources and route original replay IDs', async () => {
+    const h = harness();
+    h.manifests['sport.example'].catalogs = [{ id: 'sports_recaps', type: 'sport', name: 'Sport Recaps' }];
+    h.manifests['nuvio.example'].catalogs = [{ id: 'replays_football', type: 'tv', name: 'Football Replays', extra: [{ name: 'skip', isRequired: true }] }];
+    h.payloads['sport.example'] = { ...first, id: 'recap:source', genres: ['football', 'Recap'], releaseInfo: '27 Nov 2026', description: 'Recorded 27 Nov 2026' };
+    h.payloads['nuvio.example'] = { ...second, id: 'original-replay', behaviorHints: { defaultVideoId: 'replay-video-id' } };
+    const all = await read(h.app, 'catalog/tv/football-replays.json');
+    const today = await read(h.app, 'catalog/tv/football-replays-today.json');
+    assert.equal(all.metas.length, 1); assert.equal(today.metas[0].id, all.metas[0].id);
+    const id = encodeURIComponent(all.metas[0].id);
+    assert.ok((await read(h.app, `meta/tv/${id}.json`)).meta.releaseInfo.startsWith('Replay'));
+    assert.equal((await read(h.app, `stream/tv/${id}.json`)).streams.length, 2);
+    assert.ok(h.calls.some(u => u.pathname.includes('/stream/tv/replay-video-id.json')));
+    assert.equal((await read(h.app, 'catalog/tv/football-live.json')).metas.length, 0);
+  });
+  await test('Replay date and competition rows filter available recordings', async () => {
+    const h = harness();
+    h.manifests['sport.example'].catalogs = [];
+    h.manifests['nuvio.example'].catalogs = [{ id: 'replays_football', type: 'tv', name: 'Football Replays' }];
+    h.payloads['nuvio.example'] = { ...second, id: 'yesterday', released: '2026-11-26T17:00:00Z', description: 'League: Premier League England' };
+    assert.equal((await read(h.app, 'catalog/tv/football-replays-yesterday.json')).metas.length, 1);
+    assert.equal((await read(h.app, 'catalog/tv/football-replays-today.json')).metas.length, 0);
+    assert.equal((await read(h.app, 'catalog/tv/football-replays-this-week.json')).metas.length, 1);
+    assert.equal((await read(h.app, 'catalog/tv/football-replays-older.json')).metas.length, 0);
+    assert.equal((await read(h.app, 'catalog/tv/football-replays-premier-league.json')).metas.length, 1);
+    assert.equal((await read(h.app, 'catalog/tv/football-replays-ucl.json')).metas.length, 0);
+  });
+  await test('A recording present only in a specialized catalog still resolves after a fresh start', async () => {
+    const h = harness({ intercept: u => {
+      if (u.pathname.includes('/catalog/') && !u.pathname.includes('older')) return response({ metas: [] });
+    } });
+    h.manifests['sport.example'].catalogs = [];
+    h.manifests['nuvio.example'].catalogs = [
+      { id: 'replays_football', type: 'tv', name: 'Football Replays' },
+      { id: 'replays_football_older', type: 'tv', name: 'Older Replays' },
+    ];
+    h.payloads['nuvio.example'] = { ...second, id: 'old', released: '2026-10-01T17:00:00Z' };
+    const c = await read(h.app, 'catalog/tv/football-replays-older.json');
+    assert.equal(c.metas.length, 1);
+    assert.equal((await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`)).streams.length, 1);
   });
   return { total: results.length, passed: results.filter(r => r.passed).length, failed: results.filter(r => !r.passed), results };
 }
