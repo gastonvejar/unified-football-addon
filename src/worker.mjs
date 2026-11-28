@@ -1,5 +1,5 @@
 // Standalone Cloudflare Worker. No database, packages, or video proxy.
-const VERSION = '0.2.2';
+const VERSION = '0.2.3';
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const PREFIX = 'uf:';
 const CATALOGS = [
@@ -32,6 +32,11 @@ const NATIONAL_TEAMS = {
 };
 const NATIONAL_NAMES = new Map(Object.entries(NATIONAL_TEAMS).flatMap(([key, names]) => names.map(name => [name, key])));
 const CLUB_COUNTRIES = { 'river plate': 'argentina', 'ac milan': 'italy', 'universidad catolica': 'chile', 'seattle sounders': 'usa' };
+// Correct a confirmed upstream schedule error only for this senior fixture and
+// timestamps within twelve hours of the kickoff published by the club.
+const SCHEDULE_CORRECTIONS = [
+  { pair: 'instituto cordoba|river plate', kickoff: Date.parse('2026-11-29T01:00:00Z'), source: 'https://www.riverplate.com/calendario-de-partidos' },
+];
 const ALIASES = {
   'milan': 'ac milan', 'a c milan': 'ac milan',
   'associazione calcio milan': 'ac milan', 'ac milan italy': 'ac milan', 'milan ac': 'ac milan', 'acmilan': 'ac milan',
@@ -39,6 +44,9 @@ const ALIASES = {
   'inter milano': 'inter milan', 'fc internazionale milano': 'inter milan',
   'ca river plate': 'river plate', 'club atletico river plate': 'river plate',
   'c a river plate': 'river plate', 'river plate argentina': 'river plate', 'river plate buenos aires': 'river plate', 'river plate arg': 'river plate',
+  'instituto': 'instituto cordoba', 'instituto atletico central cordoba': 'instituto cordoba', 'iacc': 'instituto cordoba',
+  'hertha': 'hertha bsc', 'hertha berlin': 'hertha bsc', 'hertha bsc berlin': 'hertha bsc',
+  'karlsruhe': 'karlsruher sc', 'karlsruher': 'karlsruher sc', 'karlsruhe sc': 'karlsruher sc', 'ksc': 'karlsruher sc',
   'cd universidad catolica': 'universidad catolica', 'c d universidad catolica': 'universidad catolica',
   'club deportivo universidad catolica': 'universidad catolica', 'club deportivo universidad catolica de chile': 'universidad catolica',
   'universidad catolica chile': 'universidad catolica', 'universidad catolica santiago': 'universidad catolica',
@@ -179,6 +187,10 @@ function competitionsCompatible(a, b) {
   a = competitionKey(a); b = competitionKey(b);
   return !a || !b || a === b || a.includes(b) || b.includes(a);
 }
+function scheduleCorrection(pair, squad, archive, time) {
+  if (archive || squad || time === null) return null;
+  return SCHEDULE_CORRECTIONS.find(item => item.pair === pair && Math.abs(item.kickoff - time) <= 12 * HOUR);
+}
 export function normalizeFixture(meta, provider, catalog, now = Date.now(), aliases = {}, timezone = 'Europe/Berlin') {
   if (!meta || typeof meta.id !== 'string' || typeof meta.name !== 'string') return null;
   const archive = Boolean(catalog.archive);
@@ -195,19 +207,23 @@ export function normalizeFixture(meta, provider, catalog, now = Date.now(), alia
   const genders = [meta.gender, meta.sex, meta.team1?.gender, meta.team2?.gender, meta.homeTeam?.gender, meta.awayTeam?.gender].map(normalizeText);
   const genderTag = genders.some(value => ['f', 'w', 'female', 'women'].includes(value)) ? 'women' : '';
   const squad = [...new Set([h.cohort, a.cohort, cohort(squadInfo), genderTag].filter(Boolean).flatMap(x => x.split(',')))].sort().join(',');
+  const pair = [h.key, a.key].sort().join('|');
+  const correction = scheduleCorrection(pair, squad, archive, start.time);
+  const fixtureTime = correction ? correction.kickoff : start.time;
+  const kickoffCorrected = fixtureTime !== start.time;
   const explicitLive = /\bLIVE\b/i.test(meta.releaseInfo || '') || /live now|status:\s*[^\n]*\blive\b/i.test(meta.description || '');
-  const live = !archive && Boolean(explicitLive || (catalog.live && (start.time === null || start.time <= now + 2 * MINUTE)));
-  if (!archive && start.time !== null && ((start.time < now - 8 * HOUR && localDay(start.time, timezone) !== localDay(now, timezone)) || start.time > now + 8 * DAY)) return null;
-  if (!archive && start.time === null && !live) return null;
-  const day = archive ? (start.time === null ? recordedDay(meta) : localDay(start.time, timezone)) : new Date(start.time ?? now).toISOString().slice(0, 10);
+  const live = !archive && Boolean((explicitLive && (!correction || fixtureTime <= now + 2 * MINUTE)) || (catalog.live && (fixtureTime === null || fixtureTime <= now + 2 * MINUTE)));
+  if (!archive && fixtureTime !== null && ((fixtureTime < now - 8 * HOUR && localDay(fixtureTime, timezone) !== localDay(now, timezone)) || fixtureTime > now + 8 * DAY)) return null;
+  if (!archive && fixtureTime === null && !live) return null;
+  const day = archive ? (fixtureTime === null ? recordedDay(meta) : localDay(fixtureTime, timezone)) : new Date(fixtureTime ?? now).toISOString().slice(0, 10);
   return {
     provider: provider.key, type: meta.type || catalog.type, id: meta.id,
     streamId: typeof meta.behaviorHints?.defaultVideoId === 'string' ? meta.behaviorHints.defaultVideoId : meta.id,
-    home, away, pair: [h.key, a.key].sort().join('|'), squad, competition: league,
+    home, away, pair, squad, competition: league,
     homeKey: h.key, awayKey: a.key,
     homeCountry: teamCountry(meta.team1?.country || meta.homeTeam?.country || meta.home_country),
     awayCountry: teamCountry(meta.team2?.country || meta.awayTeam?.country || meta.away_country),
-    kickoff: start.time, timeQuality: start.quality, day: day || new Date(now).toISOString().slice(0, 10), live,
+    kickoff: fixtureTime, kickoffCorrected, timeQuality: start.quality, day: day || new Date(now).toISOString().slice(0, 10), live,
     archive, dated: !archive || Boolean(day), categories: [catalog.category || 'football'],
     poster: typeof meta.poster === 'string' ? meta.poster : undefined,
     background: typeof meta.background === 'string' ? meta.background : undefined,
@@ -246,7 +262,7 @@ export function groupFixtures(fixtures, now = Date.now()) {
     else unique.set(key, { ...(f.timeQuality > old.timeQuality ? f : old), live: old.live || f.live, categories: [...new Set([...old.categories, ...f.categories])] });
   }
   const groups = [], buckets = new Map();
-  const ordered = [...unique.values()].sort((a, b) => b.timeQuality - a.timeQuality || (a.kickoff ?? Infinity) - (b.kickoff ?? Infinity) || a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+  const ordered = [...unique.values()].sort((a, b) => b.timeQuality - a.timeQuality || (a.kickoff ?? Infinity) - (b.kickoff ?? Infinity) || Number(a.kickoffCorrected) - Number(b.kickoffCorrected) || a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
   for (const f of ordered) {
     const key = `${f.pair}\n${f.squad}\n${Boolean(f.archive)}`, possible = buckets.get(key) || [];
     const matches = possible.filter(g => compatible(g.best, f, now));
@@ -267,14 +283,17 @@ function findGroup(groups, id, aliases) {
   const d = id.startsWith(PREFIX) && decode(id.slice(PREFIX.length));
   if (!d || typeof d.p !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(d.d) || typeof d.s !== 'string') return null;
   const pair = d.p.split('|').map(team => canonicalTeam(team, aliases).key).sort().join('|');
+  const correction = scheduleCorrection(pair, d.s, d.k === 'replay', typeof d.t === 'number' ? d.t : null);
+  const lookupTime = correction ? correction.kickoff : d.t;
+  const lookupDay = correction ? new Date(correction.kickoff).toISOString().slice(0, 10) : d.d;
   const options = groups.filter(g => {
     const f = g.best;
     if (Boolean(f.archive) !== (d.k === 'replay')) return false;
     if (f.pair !== pair || f.squad !== d.s || (d.c && competitionKey(f.competition) !== d.c)) return false;
     if (d.u) return g.refs.some(r => `${r.provider}|${r.id}` === d.u);
-    if (f.day !== d.d) return false;
+    if (f.day !== lookupDay) return false;
     if (d.k === 'replay' && (d.t === null || f.kickoff === null)) return f.dated;
-    return typeof d.t === 'number' && f.kickoff !== null && Math.abs(f.kickoff - d.t) <= 30 * MINUTE;
+    return typeof lookupTime === 'number' && f.kickoff !== null && Math.abs(f.kickoff - lookupTime) <= 30 * MINUTE;
   });
   return options.length === 1 ? options[0] : null;
 }
