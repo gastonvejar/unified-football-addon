@@ -1,5 +1,5 @@
 // Standalone Cloudflare Worker. No database, packages, or video proxy.
-const VERSION = '0.2.1';
+const VERSION = '0.2.2';
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const PREFIX = 'uf:';
 const CATALOGS = [
@@ -23,11 +23,27 @@ const PROVIDERS = [
   { key: 'nuviosports', name: 'Nuvio Live Sports', variable: 'NUVIO_SPORTS_MANIFEST' },
   { key: 'penguplay', name: 'PenguPlay', variable: 'PENGUPLAY_MANIFEST' },
 ];
+const DEFAULT_TEAMS = 'River Plate,AC Milan,Universidad Catolica,Seattle Sounders,Germany,Chile,Italy,Argentina';
+const NATIONAL_TEAMS = {
+  germany: ['germany', 'deutschland', 'alemania', 'allemagne', 'germania', 'alemanha', 'german', 'ger', 'deu'],
+  chile: ['chile', 'chili', 'cile', 'chilean', 'chilena', 'chi', 'chl'],
+  italy: ['italy', 'italia', 'italien', 'italie', 'italian', 'ita'],
+  argentina: ['argentina', 'argentinien', 'argentine', 'argentinian', 'arg'],
+};
+const NATIONAL_NAMES = new Map(Object.entries(NATIONAL_TEAMS).flatMap(([key, names]) => names.map(name => [name, key])));
+const CLUB_COUNTRIES = { 'river plate': 'argentina', 'ac milan': 'italy', 'universidad catolica': 'chile', 'seattle sounders': 'usa' };
 const ALIASES = {
   'milan': 'ac milan', 'a c milan': 'ac milan',
+  'associazione calcio milan': 'ac milan', 'ac milan italy': 'ac milan', 'milan ac': 'ac milan', 'acmilan': 'ac milan',
   'inter': 'inter milan', 'internazionale': 'inter milan',
   'inter milano': 'inter milan', 'fc internazionale milano': 'inter milan',
   'ca river plate': 'river plate', 'club atletico river plate': 'river plate',
+  'c a river plate': 'river plate', 'river plate argentina': 'river plate', 'river plate buenos aires': 'river plate', 'river plate arg': 'river plate',
+  'cd universidad catolica': 'universidad catolica', 'c d universidad catolica': 'universidad catolica',
+  'club deportivo universidad catolica': 'universidad catolica', 'club deportivo universidad catolica de chile': 'universidad catolica',
+  'universidad catolica chile': 'universidad catolica', 'universidad catolica santiago': 'universidad catolica',
+  'u catolica': 'universidad catolica', 'univ catolica': 'universidad catolica', 'cduc': 'universidad catolica', 'c d u c': 'universidad catolica', 'uc': 'universidad catolica',
+  'sounders fc': 'seattle sounders', 'sounders': 'seattle sounders', 'seattle sounders usa': 'seattle sounders',
   'bayern munchen': 'bayern munich', 'fc bayern munchen': 'bayern munich',
   'fc bayern munich': 'bayern munich', 'man utd': 'manchester united',
   'man united': 'manchester united', 'man city': 'manchester city',
@@ -71,24 +87,41 @@ export function normalizeText(value) {
 }
 function cohort(value) {
   const text = normalizeText(value), tags = [];
-  if (/\b(women|womens|ladies|female|femenin\w*|feminin\w*)\b/.test(text)) tags.push('women');
-  for (const m of text.matchAll(/\bu\s?(1[5-9]|2[0-3])\b/g)) tags.push(`u${m[1]}`);
+  if (/\b(women|womens|ladies|female|femenin\w*|feminin\w*|femminil\w*|frauen|damen|donne)\b/.test(text)) tags.push('women');
+  for (const m of text.matchAll(/\b(?:u|under|sub)\s?([1-3]?\d)\b/g)) tags.push(`u${m[1]}`);
   if (/\b(reserves?|ii)\b/.test(text)) tags.push('reserves');
+  if (/\b(youth|olympic|olympics|amateur)\b/.test(text)) tags.push('development');
   return [...new Set(tags)].sort().join(',');
+}
+function teamAlias(text, aliases) {
+  if (Object.hasOwn(aliases, text)) return aliases[text];
+  if (Object.hasOwn(ALIASES, text)) return ALIASES[text];
+  return NATIONAL_NAMES.get(text) || NATIONAL_NAMES.get(text.replace(/\s+(a|first team)$/, '')) || text;
 }
 export function canonicalTeam(value, aliases = {}) {
   let text = normalizeText(value);
   const tag = cohort(text) || (/\b(w|b)$/.test(text) ? (text.endsWith(' w') ? 'women' : 'reserves') : '');
-  text = text.replace(/\b(women|womens|ladies|female|femenin\w*|feminin\w*|reserves?|ii)\b/g, '')
-    .replace(/\bu\s?(1[5-9]|2[0-3])\b/g, '').replace(/\s+(w|b)$/, '').trim().replace(/\s+/g, ' ');
-  const mapped = Object.hasOwn(aliases, text) ? aliases[text] : Object.hasOwn(ALIASES, text) ? ALIASES[text] : text;
+  text = text.replace(/\b(women(?: s|s)?|ladies|female|femenin\w*|feminin\w*|femminil\w*|frauen|damen|donne|reserves?|ii|youth|olympics?|amateur)\b/g, '')
+    .replace(/\b(?:u|under|sub)\s?[1-3]?\d\b/g, '').replace(/\s+(w|b)$/, '')
+    .replace(/\b(men(?: s|s)?|male|seniors?|national(?: football)? team|nationalmannschaft|seleccion(?: nacional)?|selecao(?: nacional)?|nazionale|masculin\w*|maschile|herren|mnt|nt)\b/g, '')
+    .trim().replace(/\s+/g, ' ').replace(/^(?:football|soccer)\s+/, '').replace(/^(?:international\s+)?friendly(?: match)?\s+/, '');
+  const mapped = teamAlias(text, aliases);
   // Providers vary club designators and connecting words. Keep the distinctive
   // club words and squad tag, then require compatible fixture times as well.
   const simplified = mapped
     .replace(/^(?:(?:fc|cf|afc|f c|c f|a f c|football club)\s+)+|(?:\s+(?:fc|cf|afc|f c|c f|a f c|football club))+$/g, '')
     .replace(/\b(de|del|da|do|di)\b/g, ' ').trim().replace(/\s+/g, ' ') || mapped;
-  const key = Object.hasOwn(aliases, simplified) ? aliases[simplified] : Object.hasOwn(ALIASES, simplified) ? ALIASES[simplified] : simplified;
+  const key = teamAlias(simplified, aliases);
   return { key, cohort: tag };
+}
+function teamCountry(value) {
+  const text = normalizeText(typeof value === 'object' && value ? value.code || value.name : value);
+  if (['us', 'usa', 'united states', 'united states of america', 'estados unidos'].includes(text)) return 'usa';
+  if (text === 'ar') return 'argentina';
+  if (text === 'cl') return 'chile';
+  if (text === 'it') return 'italy';
+  if (text === 'de') return 'germany';
+  return NATIONAL_NAMES.get(text) || text;
 }
 function dateValue(value) {
   if (typeof value === 'number') {
@@ -116,7 +149,9 @@ function teamNames(meta) {
     try { const u = new URL(meta.poster); a ||= u.searchParams.get('t1'); b ||= u.searchParams.get('t2'); } catch {}
   }
   if (!a || !b) {
-    const title = meta.name.replace(/^[^\p{L}\p{N}]+/u, '').replace(/^(?:live(?:\s+now)?|upcoming|football|soccer)\s*[:|]\s*/i, '');
+    const title = meta.name.replace(/^[^\p{L}\p{N}]+/u, '')
+      .replace(/^(?:football|soccer)\s+(?:(?:women|men)(?:['\u2019]s|s)?\s+)?(?:international\s+)?friendly(?: match)?\s*[-:|]\s*/i, '')
+      .replace(/^(?:live(?:\s+now)?|upcoming|football|soccer)\s*[:|]\s*/i, '');
     const parts = title.split(/\s+(?:vs?\.?|versus|@)\s+|\s+[-\u2013\u2014]\s+/i);
     if (parts.length !== 2) return null;
     [a, b] = parts;
@@ -150,13 +185,16 @@ export function normalizeFixture(meta, provider, catalog, now = Date.now(), alia
   if (!archive && /replay|recap|highlights|full\s*match/i.test(`${meta.id} ${meta.name} ${catalog.id} ${meta.description || ''}`)) return null;
   const names = teamNames(meta);
   if (!names) return null;
-  const sport = normalizeText([...list(meta.genres), ...list(meta.genre), meta.description || ''].join(' '));
-  if (/\b(basketball|nba|cricket|hockey|nfl|american football|rugby|tennis|baseball|mma|volleyball|esports)\b/.test(sport)) return null;
+  const sport = normalizeText([...list(meta.genres), ...list(meta.genre), meta.sport?.name || meta.sport || '', meta.category || '', meta.name, meta.description || ''].join(' '));
+  if (/\b(basketball|nba|cricket|hockey|nfl|american football|rugby|tennis|baseball|mma|volleyball|esports|futsal|beach soccer|beach football)\b/.test(sport)) return null;
   if (!catalog.footballOnly && !/\b(football|soccer)\b/.test(sport)) return null;
   const [home, away] = names, h = canonicalTeam(home, aliases), a = canonicalTeam(away, aliases);
   if (!h.key || !a.key || h.key === a.key) return null;
   const league = competition(meta), start = kickoff(meta);
-  const squad = [...new Set([h.cohort, a.cohort, cohort(league)].filter(Boolean).flatMap(x => x.split(',')))].sort().join(',');
+  const squadInfo = [league, meta.name, meta.gender, meta.ageCategory, meta.teamCategory, meta.description].filter(Boolean).join(' ');
+  const genders = [meta.gender, meta.sex, meta.team1?.gender, meta.team2?.gender, meta.homeTeam?.gender, meta.awayTeam?.gender].map(normalizeText);
+  const genderTag = genders.some(value => ['f', 'w', 'female', 'women'].includes(value)) ? 'women' : '';
+  const squad = [...new Set([h.cohort, a.cohort, cohort(squadInfo), genderTag].filter(Boolean).flatMap(x => x.split(',')))].sort().join(',');
   const explicitLive = /\bLIVE\b/i.test(meta.releaseInfo || '') || /live now|status:\s*[^\n]*\blive\b/i.test(meta.description || '');
   const live = !archive && Boolean(explicitLive || (catalog.live && (start.time === null || start.time <= now + 2 * MINUTE)));
   if (!archive && start.time !== null && ((start.time < now - 8 * HOUR && localDay(start.time, timezone) !== localDay(now, timezone)) || start.time > now + 8 * DAY)) return null;
@@ -166,6 +204,9 @@ export function normalizeFixture(meta, provider, catalog, now = Date.now(), alia
     provider: provider.key, type: meta.type || catalog.type, id: meta.id,
     streamId: typeof meta.behaviorHints?.defaultVideoId === 'string' ? meta.behaviorHints.defaultVideoId : meta.id,
     home, away, pair: [h.key, a.key].sort().join('|'), squad, competition: league,
+    homeKey: h.key, awayKey: a.key,
+    homeCountry: teamCountry(meta.team1?.country || meta.homeTeam?.country || meta.home_country),
+    awayCountry: teamCountry(meta.team2?.country || meta.awayTeam?.country || meta.away_country),
     kickoff: start.time, timeQuality: start.quality, day: day || new Date(now).toISOString().slice(0, 10), live,
     archive, dated: !archive || Boolean(day), categories: [catalog.category || 'football'],
     poster: typeof meta.poster === 'string' ? meta.poster : undefined,
@@ -285,6 +326,29 @@ export function selectCatalogs(provider, manifest, catalogId = 'football') {
   return [...(broad.some(c => c.footballOnly) ? broad.filter(c => c.footballOnly) : broad), ...specific];
 }
 
+function favoriteGroup(group, teams) {
+  const matches = group.best.pair.split('|').filter(team => teams.includes(team));
+  return matches.some(team => {
+    if (Object.hasOwn(NATIONAL_TEAMS, team)) return !group.best.squad;
+    const country = CLUB_COUNTRIES[team];
+    if (!country) return true;
+    const countries = group.refs.flatMap(ref => [
+      ...(ref.homeKey === team && ref.homeCountry ? [ref.homeCountry] : []),
+      ...(ref.awayKey === team && ref.awayCountry ? [ref.awayCountry] : []),
+    ]);
+    if (countries.some(value => value !== country)) return false;
+    const leagues = normalizeText(group.refs.map(ref => ref.competition).join(' '));
+    if (team === 'river plate' && /\b(uruguay|uruguayan|uruguayo|uruguaya)\b/.test(leagues)) return false;
+    if (team === 'universidad catolica') {
+      if (/\b(ecuador|ecuatorian\w*|liga pro|ligapro)\b/.test(leagues)) return false;
+      const names = group.refs.flatMap(ref => [ref.homeKey === team ? ref.home : '', ref.awayKey === team ? ref.away : '']).filter(Boolean);
+      const onlyInitials = names.every(name => /^(uc|cduc|c d u c)$/.test(normalizeText(name)));
+      if (onlyInitials && !countries.includes('chile') && !/\b(chile|chilena|chileno|anfp|campeonato nacional|liga primera)\b/.test(leagues)) return false;
+    }
+    return true;
+  });
+}
+
 function catalogGroups(groups, catalog, config, now) {
   const today = localDay(now, config.timezone);
   const calendarTime = Date.parse(today + 'T12:00:00Z');
@@ -299,7 +363,7 @@ function catalogGroups(groups, catalog, config, now) {
     case 'live': selected = selected.filter(g => g.live); break;
     case 'today': selected = selected.filter(g => day(g) === today); break;
     case 'upcoming': selected = selected.filter(g => !g.live && g.best.kickoff > now); break;
-    case 'teams': selected = selected.filter(g => g.best.pair.split('|').some(team => config.teams.includes(team))); break;
+    case 'teams': selected = selected.filter(g => favoriteGroup(g, config.teams)); break;
     case 'replays-today': selected = selected.filter(g => g.best.dated && day(g) === today); break;
     case 'replays-yesterday': selected = selected.filter(g => g.best.dated && day(g) === yesterday); break;
     case 'replays-this-week': selected = selected.filter(g => g.best.dated && day(g) >= weekStart && day(g) <= today); break;
@@ -470,7 +534,7 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
     } catch { return json({ error: 'Invalid team alias configuration' }, 503); }
     let timezone = env.TIMEZONE || 'Europe/Berlin';
     try { timeFormatter(timezone); } catch { timezone = 'Europe/Berlin'; }
-    const teams = String(env.FAVORITE_TEAMS ?? 'AC Milan,River Plate').split(',').map(team => canonicalTeam(team, aliases).key).filter(Boolean);
+    const teams = String(env.FAVORITE_TEAMS ?? DEFAULT_TEAMS).split(',').map(team => canonicalTeam(team, aliases).key).filter(Boolean);
     const config = { aliases, teams, timezone, timeout: Math.min(30_000, Math.max(1000, Number(env.UPSTREAM_TIMEOUT_MS) || 25_000)) };
     if (parts.join('/') === 'status.json') {
       const r = await index(providers, url.origin, ctx, config);
