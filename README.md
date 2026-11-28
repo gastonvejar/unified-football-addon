@@ -4,22 +4,20 @@ A private Nuvio addon for Cloudflare Workers. It combines football fixtures and 
 
 ## Current state
 
-Version 0.2.0 is deployed at `https://unified-football.gaston-vejar.workers.dev`. The Cloudflare account's current Workers plan was verified as Free, $0. All 52 automated tests pass. The exact source used for the upload was verified with SHA-256 before deployment.
+Version 0.2.1 is deployed at `https://unified-football.gaston-vejar.workers.dev`. The Cloudflare account's current Workers plan was verified as Free, $0. All 60 automated tests pass. The exact source used for the upload was verified with SHA-256 before deployment.
 
-The existing private manifest URL and addon ID are preserved. Version 0.2.0 advertises 14 unified catalogs. Each row combines matching football fixtures from the applicable upstream catalogs. Live checks on 27 November 2026 verified all 14 routes, My Teams returned Cagliari vs AC Milan, and Leon vs Cruz Azul returned two replay sources, one from Sport Streams and one from Nuvio Live Sports. See `verification.json` for the check results. Catalog counts change with provider schedules.
+The existing private manifest URL and addon ID are preserved. Version 0.2.1 advertises 14 unified catalogs. Live checks on 28 November 2026 confirmed that Instituto Cordoba and Instituto De Cordoba combine into one River Plate fixture, and Central Coast Mariners with and without FC combines into one Auckland fixture in both Today and Live Now. The Mariners stream response returned seven sources from Sport Streams and PenguPlay. An older cached fixture ID still resolved. My Teams contained exactly Instituto Cordoba vs River Plate and Cagliari vs AC Milan. See `verification.json` for the check results.
 
 The new rows are Live Now, Today, My Teams, Upcoming, Football, Recaps & Replays, Today's Recaps & Replays, Yesterday's Recaps & Replays, This Week's Recaps & Replays, Older Recaps & Replays, Recent Recaps & Replays, Premier League Replays, Champions League Replays, and Nations League Replays. The original `football` catalog route remains available.
 
-My Teams uses AC Milan and River Plate by default and also includes football fixtures from upstream favorite-team catalogs. Set `FAVORITE_TEAMS` to a comma-separated list to change the local clubs. Dates follow `TIMEZONE`, which defaults to Europe/Berlin. This Week starts on Monday, Older precedes that week, and Recent covers the current local date and the preceding six dates. Recaps and replays are grouped separately from live fixtures. Date-only recordings merge only when the same teams and date identify one match.
-
-PenguPlay's football catalog responded during the final check. Its Live Now catalog timed out, so that provider was reported as partial. Provider failures leave successful catalogs available.
+My Teams requires an exact canonical match to a configured favorite club. The defaults are AC Milan and River Plate. Upstream favorite-team catalogs supply fixtures, and each fixture must still match a configured club. Set `FAVORITE_TEAMS` to a comma-separated list to change the local clubs. Dates follow `TIMEZONE`, which defaults to Europe/Berlin. This Week starts on Monday, Older precedes that week, and Recent covers the current local date and the preceding six dates. Recaps and replays are grouped separately from live fixtures. Date-only recordings merge only when the same teams and date identify one match.
 
 Nuvio fetches changes through the same manifest URL. The version increase lets clients detect the new catalog definitions. If the installed app retains cached rows, restart it or use Refresh Addons once. No new manifest URL is needed. Nuvio video playback remains unverified. The JSON catalog, metadata, and replay source responses were checked on Cloudflare.
 
 ## Behavior
 
 - Fourteen unified football rows with search and pagination. The original Football route also retains its Live/Upcoming filters.
-- Team aliases, explicit kickoff times and competition information identify matching fixtures.
+- Team aliases, club designators such as FC, and connecting words such as de identify equivalent spellings. Compatible dates, kickoff times, competition information and squad tags determine whether fixtures combine. Times alone cannot merge different clubs.
 - Women's, youth and reserve fixtures stay separate. Uncertain matches stay separate.
 - Sources retain the original stream URL, headers and playback fields, with the provider name added.
 - Providers run in parallel. A failed or slow provider does not suppress successful source lists.

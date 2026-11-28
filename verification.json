@@ -1,69 +1,59 @@
 {
-  "version": "0.2.0",
+  "version": "0.2.1",
   "worker_origin": "https://unified-football.gaston-vejar.workers.dev",
   "worker_name": "unified-football",
-  "deployment_short_id": "3d22e956",
+  "deployment_short_id": "71c56ea8",
   "plan": "Free",
   "manifest_url_changed": false,
   "addon_id": "personal.unified.football",
-  "legacy_football_route_preserved": true,
-  "source_sha256": "57411127baa093c05280af07d5b1569f24354a4567e0800c6e89b52bf7d7964a",
-  "checked_on": "2026-11-27",
-  "catalogs_verified": 14,
-  "catalog_first_page_counts_at_check": {
-    "football-live": 13,
-    "football-today": 55,
-    "football-my-teams": 1,
-    "football-upcoming": 100,
-    "football": 100,
-    "football-replays": 100,
-    "football-replays-today": 94,
-    "football-replays-yesterday": 90,
-    "football-replays-this-week": 100,
-    "football-replays-older": 100,
-    "football-replays-recent": 100,
-    "football-replays-premier-league": 50,
-    "football-replays-ucl": 100,
-    "football-replays-nations-league": 100
-  },
-  "catalog_count_note": "Counts vary with upstream feeds. Counts of 100 indicate a full first page, not a total.",
+  "source_sha256": "6f32744c03079f65054cbfc58e47366fdcefb0d62b69543d9218add754242e35",
+  "checked_on": "2026-11-28",
+  "catalogs_advertised": 14,
+  "catalogs_verified": [
+    "football-my-teams",
+    "football-today",
+    "football-live"
+  ],
   "default_favorite_teams": [
     "AC Milan",
     "River Plate"
   ],
+  "favorites_require_configured_club": true,
   "timezone": "Europe/Berlin",
-  "live_status_fixture_count_at_final_check": 184,
-  "providers": [
-    {
-      "name": "Sport Streams",
-      "state": "ok",
-      "catalogs": 3
-    },
-    {
-      "name": "Nuvio Live Sports",
-      "state": "ok",
-      "catalogs": 4
-    },
-    {
-      "name": "PenguPlay",
-      "state": "partial",
-      "catalogs": 1,
-      "note": "Football responded. Live Now timed out."
-    }
-  ],
   "my_teams_check": [
+    "Instituto Cordoba vs River Plate",
     "Cagliari vs AC Milan"
   ],
-  "replay_check": {
-    "match": "Leon vs Cruz Azul",
-    "metadata_verified": true,
-    "provider_counts": {
-      "Sport Streams": 1,
-      "Nuvio Live Sports": 1
+  "duplicate_checks": [
+    {
+      "match": "Instituto Cordoba vs River Plate",
+      "before": 2,
+      "after": 1,
+      "kickoff": "2026-11-29T01:00:00Z",
+      "providers": [
+        "Nuvio Live Sports",
+        "PenguPlay"
+      ]
+    },
+    {
+      "match": "Central Coast Mariners FC vs Auckland FC",
+      "before": 2,
+      "after": 1,
+      "live_row_count": 1,
+      "kickoff": "2026-11-28T08:40:00Z",
+      "providers": [
+        "Sport Streams",
+        "PenguPlay"
+      ],
+      "stream_count": 7
     }
-  },
-  "automated_tests_passed": 52,
-  "automated_tests_total": 52,
-  "nuvio_playback_verified": false,
-  "client_refresh_note": "The existing URL and addon ID are unchanged. An app with cached catalog definitions may need Refresh Addons or a restart."
+  ],
+  "cached_fixture_id_resolves": true,
+  "excluded_from_my_teams": [
+    "Internazionale vs Genoa",
+    "Football Women's Friendly Match - Spain vs Chile"
+  ],
+  "automated_tests_passed": 60,
+  "automated_tests_total": 60,
+  "nuvio_playback_verified": false
 }
