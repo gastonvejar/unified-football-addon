@@ -1,5 +1,5 @@
 // Standalone Cloudflare Worker. No database, packages, or video proxy.
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const PREFIX = 'uf:';
 const CATALOGS = [
@@ -81,7 +81,14 @@ export function canonicalTeam(value, aliases = {}) {
   const tag = cohort(text) || (/\b(w|b)$/.test(text) ? (text.endsWith(' w') ? 'women' : 'reserves') : '');
   text = text.replace(/\b(women|womens|ladies|female|femenin\w*|feminin\w*|reserves?|ii)\b/g, '')
     .replace(/\bu\s?(1[5-9]|2[0-3])\b/g, '').replace(/\s+(w|b)$/, '').trim().replace(/\s+/g, ' ');
-  return { key: Object.hasOwn(aliases, text) ? aliases[text] : Object.hasOwn(ALIASES, text) ? ALIASES[text] : text, cohort: tag };
+  const mapped = Object.hasOwn(aliases, text) ? aliases[text] : Object.hasOwn(ALIASES, text) ? ALIASES[text] : text;
+  // Providers vary club designators and connecting words. Keep the distinctive
+  // club words and squad tag, then require compatible fixture times as well.
+  const simplified = mapped
+    .replace(/^(?:(?:fc|cf|afc|f c|c f|a f c|football club)\s+)+|(?:\s+(?:fc|cf|afc|f c|c f|a f c|football club))+$/g, '')
+    .replace(/\b(de|del|da|do|di)\b/g, ' ').trim().replace(/\s+/g, ' ') || mapped;
+  const key = Object.hasOwn(aliases, simplified) ? aliases[simplified] : Object.hasOwn(ALIASES, simplified) ? ALIASES[simplified] : simplified;
+  return { key, cohort: tag };
 }
 function dateValue(value) {
   if (typeof value === 'number') {
@@ -213,15 +220,16 @@ export function groupFixtures(fixtures, now = Date.now()) {
   }
   return groups.sort((a, b) => Number(b.live) - Number(a.live) || (a.best.kickoff ?? now) - (b.best.kickoff ?? now) || a.best.pair.localeCompare(b.best.pair));
 }
-function findGroup(groups, id) {
+function findGroup(groups, id, aliases) {
   const exact = groups.find(g => g.id === id);
   if (exact) return exact;
   const d = id.startsWith(PREFIX) && decode(id.slice(PREFIX.length));
   if (!d || typeof d.p !== 'string' || !/^\d{4}-\d\d-\d\d$/.test(d.d) || typeof d.s !== 'string') return null;
+  const pair = d.p.split('|').map(team => canonicalTeam(team, aliases).key).sort().join('|');
   const options = groups.filter(g => {
     const f = g.best;
     if (Boolean(f.archive) !== (d.k === 'replay')) return false;
-    if (f.pair !== d.p || f.squad !== d.s || (d.c && competitionKey(f.competition) !== d.c)) return false;
+    if (f.pair !== pair || f.squad !== d.s || (d.c && competitionKey(f.competition) !== d.c)) return false;
     if (d.u) return g.refs.some(r => `${r.provider}|${r.id}` === d.u);
     if (f.day !== d.d) return false;
     if (d.k === 'replay' && (d.t === null || f.kickoff === null)) return f.dated;
@@ -291,7 +299,7 @@ function catalogGroups(groups, catalog, config, now) {
     case 'live': selected = selected.filter(g => g.live); break;
     case 'today': selected = selected.filter(g => day(g) === today); break;
     case 'upcoming': selected = selected.filter(g => !g.live && g.best.kickoff > now); break;
-    case 'teams': selected = selected.filter(g => member(g, 'teams') || g.best.pair.split('|').some(team => config.teams.includes(team))); break;
+    case 'teams': selected = selected.filter(g => g.best.pair.split('|').some(team => config.teams.includes(team))); break;
     case 'replays-today': selected = selected.filter(g => g.best.dated && day(g) === today); break;
     case 'replays-yesterday': selected = selected.filter(g => g.best.dated && day(g) === yesterday); break;
     case 'replays-this-week': selected = selected.filter(g => g.best.dated && day(g) >= weekStart && day(g) <= today); break;
@@ -495,7 +503,7 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
     const requested = decode(id.slice(PREFIX.length));
     const catalogId = requested.k === 'replay' ? 'archive-lookup' : 'football';
     const r = await index(providers, url.origin, ctx, config, { catalogId });
-    let group = findGroup(r.groups, id);
+    let group = findGroup(r.groups, id, aliases);
     if (resource === 'stream' || !group) {
       const d = decode(id.slice(PREFIX.length));
       if (typeof d?.p === 'string' && d.p.includes('|')) {
@@ -504,7 +512,7 @@ export function createAddon({ fetcher = (input, init) => fetch(input, init), clo
         const query = (group?.best.home || d.p.split('|')[0]).slice(0, 100);
         const fallback = await index(providers, url.origin, ctx, config, { search: query, fallback: true, catalogId });
         const merged = groupFixtures([...r.groups, ...fallback.groups].flatMap(g => g.refs), clock());
-        group = findGroup(merged, id) || group;
+        group = findGroup(merged, id, aliases) || group;
       }
     }
     if (!group) return resource === 'stream' ? json({ streams: [], cacheMaxAge: 0 }) : json({ error: 'Fixture no longer available' }, 404);
