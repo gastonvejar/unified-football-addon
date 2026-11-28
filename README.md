@@ -4,13 +4,30 @@ A private Nuvio addon for Cloudflare Workers. It combines football fixtures and 
 
 ## Current state
 
-Version 0.2.1 is deployed at `https://unified-football.gaston-vejar.workers.dev`. The Cloudflare account's current Workers plan was verified as Free, $0. All 60 automated tests pass. The exact source used for the upload was verified with SHA-256 before deployment.
+Version 0.2.2 is deployed at `https://unified-football.gaston-vejar.workers.dev`. The Cloudflare account's current Workers plan was verified as Free, $0. All 69 automated tests pass. The exact source used for the upload was verified with SHA-256 before deployment.
 
-The existing private manifest URL and addon ID are preserved. Version 0.2.1 advertises 14 unified catalogs. Live checks on 28 November 2026 confirmed that Instituto Cordoba and Instituto De Cordoba combine into one River Plate fixture, and Central Coast Mariners with and without FC combines into one Auckland fixture in both Today and Live Now. The Mariners stream response returned seven sources from Sport Streams and PenguPlay. An older cached fixture ID still resolved. My Teams contained exactly Instituto Cordoba vs River Plate and Cagliari vs AC Milan. See `verification.json` for the check results.
+The existing private manifest URL and addon ID are preserved. Version 0.2.2 advertises 14 unified catalogs. Live checks on 28 November 2026 confirmed that Instituto Cordoba and Instituto De Cordoba combine into one River Plate fixture, and Central Coast Mariners with and without FC combines into one Auckland fixture in both Today and Live Now. The Mariners stream response returned seven sources from Sport Streams and PenguPlay. An older cached fixture ID still resolved. My Teams contained exactly Instituto Cordoba vs River Plate and Cagliari vs AC Milan. See `verification.json` for the check results.
 
 The new rows are Live Now, Today, My Teams, Upcoming, Football, Recaps & Replays, Today's Recaps & Replays, Yesterday's Recaps & Replays, This Week's Recaps & Replays, Older Recaps & Replays, Recent Recaps & Replays, Premier League Replays, Champions League Replays, and Nations League Replays. The original `football` catalog route remains available.
 
-My Teams requires an exact canonical match to a configured favorite club. The defaults are AC Milan and River Plate. Upstream favorite-team catalogs supply fixtures, and each fixture must still match a configured club. Set `FAVORITE_TEAMS` to a comma-separated list to change the local clubs. Dates follow `TIMEZONE`, which defaults to Europe/Berlin. This Week starts on Monday, Older precedes that week, and Recent covers the current local date and the preceding six dates. Recaps and replays are grouped separately from live fixtures. Date-only recordings merge only when the same teams and date identify one match.
+My Teams is restricted to football fixtures for the eight configured teams below. The four national teams are senior men only. Women's, youth, reserve and Olympic national squads are excluded using team, league, title, gender and age metadata. Futsal, beach soccer and other sports are excluded.
+
+| Favorite | Supported name examples |
+| --- | --- |
+| River Plate, Argentina | CA River Plate, C.A. River Plate, Club Atletico River Plate, River Plate Argentina |
+| AC Milan, Italy | Milan, A.C. Milan, Associazione Calcio Milan, Milan AC |
+| Universidad Catolica, Chile | CD Universidad Catolica, Club Deportivo Universidad Catolica de Chile, U. Catolica, Univ. Catolica, CDUC |
+| Seattle Sounders, USA | Seattle Sounders FC, Seattle Sounders Football Club, Sounders FC |
+| Germany, senior men | Deutschland, Alemania, Allemagne, Germania, Alemanha, GER, DEU |
+| Chile, senior men | Chili, Cile, CHI, CHL, Seleccion de Chile, Seleccion Chilena |
+| Italy, senior men | Italia, Italien, Italie, ITA, Italian National Team |
+| Argentina, senior men | ARG, Argentinien, Argentine, Argentinian National Team |
+
+Names ignore accents, case, punctuation, connecting words and common club designators. Senior national-team labels such as Men's National Team, MNT and Seleccion Nacional are supported. Country fields and league information reject River Plate from Uruguay and Universidad Catolica from Ecuador when those origins are identified. Bare UC/CDUC initials need Chilean context. The shared nickname La Roja is ambiguous and is not used as an unconditional Chile alias.
+
+Set `FAVORITE_TEAMS` to a comma-separated list to change the selection. The default is `River Plate,AC Milan,Universidad Catolica,Seattle Sounders,Germany,Chile,Italy,Argentina`. Dates follow `TIMEZONE`, which defaults to Europe/Berlin. This Week starts on Monday, Older precedes that week, and Recent covers the current local date and the preceding six dates.
+
+The live My Teams response on 28 November 2026 contained Instituto Cordoba vs River Plate and Cagliari vs AC Milan. Searches for Universidad and Seattle returned no matching fixtures in the available provider feeds. The current Chile women's friendly was excluded. Automated protocol tests verify all eight favorites and their alternate names independently of the current match schedule.
 
 Nuvio fetches changes through the same manifest URL. The version increase lets clients detect the new catalog definitions. If the installed app retains cached rows, restart it or use Refresh Addons once. No new manifest URL is needed. Nuvio video playback remains unverified. The JSON catalog, metadata, and replay source responses were checked on Cloudflare.
 
@@ -38,7 +55,7 @@ Create a Worker on the free plan and set these values as encrypted secrets:
 | `NUVIO_SPORTS_MANIFEST` | Your complete Nuvio Live Sports manifest URL. |
 | `PENGUPLAY_MANIFEST` | Your complete PenguPlay manifest URL. Omit if unavailable. |
 
-Optional variables are `FAVORITE_TEAMS`, which defaults to `AC Milan,River Plate`, `TIMEZONE`, which defaults to `Europe/Berlin`, `UPSTREAM_TIMEOUT_MS`, which defaults to 25000, and `TEAM_ALIASES`, a JSON object mapping complete alternate team names to canonical names.
+Optional variables are `FAVORITE_TEAMS`, which defaults to `River Plate,AC Milan,Universidad Catolica,Seattle Sounders,Germany,Chile,Italy,Argentina`, `TIMEZONE`, which defaults to `Europe/Berlin`, `UPSTREAM_TIMEOUT_MS`, which defaults to 25000, and `TEAM_ALIASES`, a JSON object mapping complete alternate team names to canonical names.
 
 Install this URL in Nuvio after replacing the placeholders:
 
@@ -76,3 +93,11 @@ The test suite uses synthetic protocol responses. It checks fixture matching, ro
 - Nuvio addon protocol: https://nuvio.tv/docs/addon-protocol
 - Cloudflare Worker limits: https://developers.cloudflare.com/workers/platform/limits/
 - Cloudflare Worker secrets: https://developers.cloudflare.com/workers/configuration/secrets/
+
+Alias references include the clubs' own full names and FIFA association codes. Localized country names follow JavaScript Intl.DisplayNames for English, Spanish, German, Italian, French and Portuguese.
+
+- River Plate official site: https://www.riverplate.com/
+- AC Milan full club name: https://www.acmilan.com/en/news/articles/club/2022-08-31/redbird-capital-partners-completes-acquisition-of-ac-milan
+- Universidad Catolica and CDUC: https://cruzados.cl/news/detail/88-aniversario-se-realizo-tradicional-romeria-en-casa-central-de-la-pontificia-universidad-catolica/
+- Seattle Sounders Football Club: https://www.soundersfc.com/news/welcome-home
+- FIFA associations: https://inside.fifa.com/associations/GER, https://inside.fifa.com/associations/CHI, https://inside.fifa.com/associations/ITA, https://inside.fifa.com/associations/ARG

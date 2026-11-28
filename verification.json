@@ -1,22 +1,28 @@
 {
-  "version": "0.2.1",
+  "version": "0.2.2",
   "worker_origin": "https://unified-football.gaston-vejar.workers.dev",
   "worker_name": "unified-football",
-  "deployment_short_id": "71c56ea8",
+  "deployment_short_id": "60125093",
   "plan": "Free",
   "manifest_url_changed": false,
   "addon_id": "personal.unified.football",
-  "source_sha256": "6f32744c03079f65054cbfc58e47366fdcefb0d62b69543d9218add754242e35",
+  "source_sha256": "87f7b7b5a3849fd1cc8a10feb62285265dd1722097dff357a0b8620ede47ef03",
   "checked_on": "2026-11-28",
   "catalogs_advertised": 14,
   "catalogs_verified": [
     "football-my-teams",
-    "football-today",
-    "football-live"
+    "football-my-teams/search=Universidad",
+    "football-my-teams/search=Seattle"
   ],
   "default_favorite_teams": [
-    "AC Milan",
-    "River Plate"
+    "River Plate (Argentina)",
+    "AC Milan (Italy)",
+    "Universidad Catolica (Chile)",
+    "Seattle Sounders (USA)",
+    "Germany (senior men)",
+    "Chile (senior men)",
+    "Italy (senior men)",
+    "Argentina (senior men)"
   ],
   "favorites_require_configured_club": true,
   "timezone": "Europe/Berlin",
@@ -24,36 +30,47 @@
     "Instituto Cordoba vs River Plate",
     "Cagliari vs AC Milan"
   ],
-  "duplicate_checks": [
-    {
-      "match": "Instituto Cordoba vs River Plate",
-      "before": 2,
-      "after": 1,
-      "kickoff": "2026-11-29T01:00:00Z",
-      "providers": [
-        "Nuvio Live Sports",
-        "PenguPlay"
-      ]
-    },
-    {
-      "match": "Central Coast Mariners FC vs Auckland FC",
-      "before": 2,
-      "after": 1,
-      "live_row_count": 1,
-      "kickoff": "2026-11-28T08:40:00Z",
-      "providers": [
-        "Sport Streams",
-        "PenguPlay"
-      ],
-      "stream_count": 7
-    }
-  ],
-  "cached_fixture_id_resolves": true,
   "excluded_from_my_teams": [
     "Internazionale vs Genoa",
     "Football Women's Friendly Match - Spain vs Chile"
   ],
-  "automated_tests_passed": 60,
-  "automated_tests_total": 60,
-  "nuvio_playback_verified": false
+  "automated_tests_passed": 69,
+  "automated_tests_total": 69,
+  "nuvio_playback_verified": false,
+  "national_teams_senior_men_only": true,
+  "football_only": true,
+  "favorite_alias_cases_verified": true,
+  "favorite_origin_checks_verified": true,
+  "new_club_searches_at_check": {
+    "Universidad": [],
+    "Seattle": []
+  },
+  "previous_release_duplicate_checks": {
+    "version": "0.2.1",
+    "checks": [
+      {
+        "match": "Instituto Cordoba vs River Plate",
+        "before": 2,
+        "after": 1,
+        "kickoff": "2026-11-29T01:00:00Z",
+        "providers": [
+          "Nuvio Live Sports",
+          "PenguPlay"
+        ]
+      },
+      {
+        "match": "Central Coast Mariners FC vs Auckland FC",
+        "before": 2,
+        "after": 1,
+        "live_row_count": 1,
+        "kickoff": "2026-11-28T08:40:00Z",
+        "providers": [
+          "Sport Streams",
+          "PenguPlay"
+        ],
+        "stream_count": 7
+      }
+    ],
+    "cached_fixture_id_resolves": true
+  }
 }
