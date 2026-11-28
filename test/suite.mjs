@@ -142,7 +142,7 @@ export async function runTests() {
   await test('Manifest keeps its identity and exposes unified rows without provider credentials', async () => {
     const h = harness(), manifest = await read(h.app, 'manifest.json');
     assert.equal(manifest.id, 'personal.unified.football');
-    assert.equal(manifest.version, '0.2.1');
+    assert.equal(manifest.version, '0.2.2');
     assert.equal(manifest.catalogs.length, 14); assert.ok(manifest.resources.includes('stream'));
     for (const id of ['football', 'football-live', 'football-today', 'football-upcoming', 'football-my-teams', 'football-replays']) assert.ok(manifest.catalogs.some(c => c.id === id));
     assert.ok(!JSON.stringify(manifest).includes('private-')); assert.equal(h.calls.length, 0);
@@ -488,6 +488,82 @@ export async function runTests() {
     h.payloads['nuvio.example'] = { ...second, team1: { name: 'Spain Women' }, team2: { name: 'Chile Women' } };
     assert.equal((await read(h.app, 'catalog/tv/football-my-teams.json')).metas.length, 0);
     assert.equal((await read(h.app, 'catalog/tv/football-my-teams.json', { ...ENV, FAVORITE_TEAMS: '' })).metas.length, 0);
+  });
+  await test('Favorite club aliases include full names, accents, initials and FC variants', () => {
+    const aliases = [
+      ['River Plate', 'CA River Plate', 'C.A. River Plate', 'Club Atl\u00e9tico River Plate', 'River Plate (Argentina)'],
+      ['AC Milan', 'Milan', 'A.C. Milan', 'Associazione Calcio Milan', 'Milan AC', 'ACMilan'],
+      ['Universidad Cat\u00f3lica', 'CD Universidad Catolica', 'Club Deportivo Universidad Catolica de Chile', 'U. Catolica', 'Universidad Catolica (Santiago)', 'CDUC'],
+      ['Seattle Sounders', 'Seattle Sounders FC', 'Seattle Sounders Football Club', 'Sounders FC'],
+    ];
+    for (const names of aliases) for (const name of names) assert.equal(canonicalTeam(name).key, canonicalTeam(names[0]).key, name);
+  });
+  await test('National team aliases include localized names, FIFA codes and senior labels', () => {
+    const aliases = [
+      ['Germany', 'Deutschland', 'Alemania', 'Allemagne', 'Germania', 'Alemanha', 'GER', "Germany (Men's National Team)", 'German National Team'],
+      ['Chile', 'CHI', 'CHL', 'Chili', 'Cile', 'Seleccion de Chile', 'Seleccion Chilena', 'Chile MNT'],
+      ['Italy', 'Italia', 'Italien', 'Italie', 'ITA', 'Italian National Team', 'Italy A'],
+      ['Argentina', 'ARG', 'Argentinien', 'Argentine', 'Argentina Senior Men', 'Argentina National Football Team'],
+    ];
+    for (const names of aliases) for (const name of names) assert.equal(canonicalTeam(name).key, canonicalTeam(names[0]).key, name);
+  });
+  await test('My Teams defaults include exactly the eight requested football teams', async () => {
+    const wanted = ['CA River Plate', 'Milan', 'CD Universidad Catolica', 'Seattle Sounders FC', 'GER', 'CHI', 'ITA', 'ARG'];
+    const all = [...wanted, 'Internazionale', 'Boca Juniors', 'Universidad de Chile'].map((team, i) => ({
+      ...second, id: `favorites-${i}`, name: `${team} vs Opponent ${i}`, team1: { name: team }, team2: { name: `Opponent ${i}` }, description: 'League: Football',
+    }));
+    const h = harness({ intercept: u => u.pathname.includes('/catalog/') ? response({ metas: all }) : undefined });
+    const catalog = await read(h.app, 'catalog/tv/football-my-teams.json');
+    assert.equal(catalog.metas.length, 8);
+    for (const team of wanted) assert.ok(catalog.metas.some(meta => meta.name.startsWith(team + ' vs')), team);
+  });
+  await test('National favorites exclude women, youth, reserves and Olympic squads', async () => {
+    const invalid = ['Germany Women', 'Chile (W)', 'Italy U21', 'Argentina Under-20', 'Germany Sub 17', 'Italy B', 'Argentina Olympic', 'Deutschland Frauen'];
+    const metas = invalid.map((team, i) => ({ ...second, id: `squad-${i}`, name: `${team} vs Brazil`, team1: { name: team }, team2: { name: 'Brazil' }, description: '' }));
+    const h = harness({ intercept: u => u.pathname.includes('/catalog/') ? response({ metas }) : undefined });
+    assert.equal((await read(h.app, 'catalog/tv/football-my-teams.json')).metas.length, 0);
+  });
+  await test('National gender and age information in fixture metadata is respected', async () => {
+    const metas = [
+      { ...second, id: 'gender', name: 'Germany vs Brazil', team1: { name: 'Germany' }, team2: { name: 'Brazil' }, gender: 'F' },
+      { ...second, id: 'league', name: 'Chile vs Brazil', team1: { name: 'Chile' }, team2: { name: 'Brazil' }, description: "League: Women's International Friendly" },
+      { ...second, id: 'age', name: 'Italy vs Brazil', team1: { name: 'Italy' }, team2: { name: 'Brazil' }, ageCategory: 'Under-21' },
+      { ...second, id: 'title', name: "Football Women's Friendly Match - Spain vs Chile", team1: { name: 'Spain' }, team2: { name: 'Chile' } },
+    ];
+    const h = harness({ intercept: u => u.pathname.includes('/catalog/') ? response({ metas }) : undefined });
+    assert.equal((await read(h.app, 'catalog/tv/football-my-teams.json')).metas.length, 0);
+  });
+  await test('Other sports and futsal are excluded even in a football catalog', async () => {
+    const metas = ['Basketball', 'Futsal', 'Beach Soccer', 'American Football'].map((sport, i) => ({ ...second, id: `sport-${i}`, name: 'Argentina vs Chile', team1: { name: 'Argentina' }, team2: { name: 'Chile' }, genres: [sport], description: '' }));
+    const h = harness({ intercept: u => u.pathname.includes('/catalog/') ? response({ metas }) : undefined });
+    assert.equal((await read(h.app, 'catalog/tv/football-my-teams.json')).metas.length, 0);
+  });
+  await test('River Plate Uruguay and Universidad Catolica Ecuador are not favorites', async () => {
+    const metas = [
+      { ...second, id: 'river-uy', name: 'River Plate vs Nacional', team1: { name: 'River Plate' }, team2: { name: 'Nacional' }, description: 'League: Uruguay Primera Division' },
+      { ...second, id: 'catolica-ec', name: 'Universidad Catolica vs El Nacional', team1: { name: 'Universidad Catolica' }, team2: { name: 'El Nacional' }, description: 'League: Ecuador LigaPro' },
+      { ...second, id: 'country', name: 'CD Universidad Catolica vs Barcelona SC', team1: { name: 'CD Universidad Catolica', country: 'Ecuador' }, team2: { name: 'Barcelona SC' }, description: '' },
+    ];
+    const h = harness({ intercept: u => u.pathname.includes('/catalog/') ? response({ metas }) : undefined });
+    assert.equal((await read(h.app, 'catalog/tv/football-my-teams.json')).metas.length, 0);
+  });
+  await test('CDUC with Chile country metadata matches while bare UC needs country context', async () => {
+    const h = harness();
+    h.payloads['sport.example'] = { ...first, name: 'UC vs Colo Colo', description: '' };
+    h.payloads['nuvio.example'] = { ...second, team1: { name: 'CDUC', country: { code: 'CL' } }, team2: { name: 'Colo Colo' }, description: 'League: Chile Primera Division' };
+    assert.equal((await read(h.app, 'catalog/tv/football-my-teams.json')).metas.length, 1);
+    const noContext = harness();
+    noContext.payloads['sport.example'] = { ...first, name: 'UC vs Colo Colo', description: '' };
+    noContext.manifests['nuvio.example'].catalogs = [];
+    assert.equal((await read(noContext.app, 'catalog/tv/football-my-teams.json')).metas.length, 0);
+  });
+  await test('Matches between two national favorites appear once after localized names merge', async () => {
+    const h = harness();
+    h.payloads['sport.example'] = { ...first, name: "Football Men's Friendly Match - Alemania vs Italia", description: '', released: '2026-11-27T17:00:00Z' };
+    h.payloads['nuvio.example'] = { ...second, name: 'GER vs ITA', team1: { name: 'GER' }, team2: { name: 'ITA' }, description: 'League: International Friendly' };
+    const c = await read(h.app, 'catalog/tv/football-my-teams.json');
+    assert.equal(c.metas.length, 1);
+    assert.equal((await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`)).streams.length, 2);
   });
   return { total: results.length, passed: results.filter(r => r.passed).length, failed: results.filter(r => !r.passed), results };
 }
