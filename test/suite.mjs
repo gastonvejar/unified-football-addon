@@ -142,7 +142,7 @@ export async function runTests() {
   await test('Manifest keeps its identity and exposes unified rows without provider credentials', async () => {
     const h = harness(), manifest = await read(h.app, 'manifest.json');
     assert.equal(manifest.id, 'personal.unified.football');
-    assert.equal(manifest.version, '0.2.2');
+    assert.equal(manifest.version, '0.2.3');
     assert.equal(manifest.catalogs.length, 14); assert.ok(manifest.resources.includes('stream'));
     for (const id of ['football', 'football-live', 'football-today', 'football-upcoming', 'football-my-teams', 'football-replays']) assert.ok(manifest.catalogs.some(c => c.id === id));
     assert.ok(!JSON.stringify(manifest).includes('private-')); assert.equal(h.calls.length, 0);
@@ -564,6 +564,61 @@ export async function runTests() {
     const c = await read(h.app, 'catalog/tv/football-my-teams.json');
     assert.equal(c.metas.length, 1);
     assert.equal((await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`)).streams.length, 2);
+  });
+  await test('River source with a shortened opponent and eight-hour error merges at the official time', async () => {
+    const h = harness({ penguEnabled: true }); h.setNow(Date.parse('2026-11-28T10:00:00Z'));
+    h.manifests['sport.example'].catalogs = [];
+    h.payloads['nuvio.example'] = { ...second, id: 'river-early', name: 'Instituto vs River Plate', team1: { name: 'Instituto' }, team2: { name: 'River Plate' }, released: '2026-11-28T17:00:00Z', releaseInfo: '', description: '', poster: 'https://images.example/early-poster.jpg' };
+    h.payloads['pengu.example'] = { ...third, id: 'river-correct', name: 'Instituto De Cordoba vs River Plate', team1: { name: 'Instituto De Cordoba' }, team2: { name: 'River Plate' }, released: '2026-11-29T01:00:00Z', releaseInfo: '', description: '', poster: 'https://images.example/correct-poster.jpg' };
+    const catalog = await read(h.app, 'catalog/tv/football-my-teams.json');
+    assert.equal(catalog.metas.length, 1);
+    assert.equal(catalog.metas[0].released, '2026-11-29T01:00:00.000Z');
+    assert.equal(catalog.metas[0].poster, 'https://images.example/correct-poster.jpg');
+    assert.ok(catalog.metas[0].releaseInfo.includes('02:00'));
+    const oldId = 'uf:' + Buffer.from(JSON.stringify({ p: 'instituto|river plate', s: '', d: '2026-11-28', t: Date.parse('2026-11-28T17:00:00Z') })).toString('base64url');
+    const meta = await read(h.app, `meta/tv/${encodeURIComponent(oldId)}.json`);
+    assert.equal(meta.meta.id, oldId);
+    assert.equal(meta.meta.released, '2026-11-29T01:00:00.000Z');
+    assert.equal((await read(h.app, `stream/tv/${encodeURIComponent(oldId)}.json`)).streams.length, 2);
+    const remaining = harness({ penguEnabled: true }); remaining.setNow(Date.parse('2026-11-28T10:00:00Z'));
+    remaining.manifests['sport.example'].catalogs = [];
+    remaining.manifests['nuvio.example'].catalogs = [];
+    remaining.payloads['pengu.example'] = h.payloads['pengu.example'];
+    assert.equal((await read(remaining.app, `meta/tv/${encodeURIComponent(oldId)}.json`)).meta.released, '2026-11-29T01:00:00.000Z');
+    assert.equal((await read(remaining.app, `stream/tv/${encodeURIComponent(oldId)}.json`)).streams.length, 1);
+  });
+  await test('The verified kickoff correction does not affect other dates or squads', () => {
+    const meta = { ...second, team1: { name: 'Instituto' }, team2: { name: 'River Plate' }, released: '2026-11-28T17:00:00Z' };
+    const now = Date.parse('2026-11-28T10:00:00Z');
+    assert.equal(f({ ...meta, released: '2026-11-30T17:00:00Z' }, N, CAT, now).kickoff, Date.parse('2026-11-30T17:00:00Z'));
+    assert.equal(f({ ...meta, team1: { name: 'Instituto Women' }, team2: { name: 'River Plate Women' } }, N, CAT, now).kickoff, Date.parse(meta.released));
+    assert.equal(f(meta, N, { ...CAT, archive: true }, now).kickoff, Date.parse(meta.released));
+  });
+  await test('An incorrect early live label cannot make the corrected River fixture live', () => {
+    const fixture = f({ ...second, team1: { name: 'Instituto' }, team2: { name: 'River Plate' }, released: '2026-11-28T17:00:00Z' }, N, { ...CAT, live: true }, Date.parse('2026-11-28T18:00:00Z'));
+    assert.equal(fixture.live, false);
+    assert.equal(fixture.kickoff, Date.parse('2026-11-29T01:00:00Z'));
+  });
+  await test('Hertha and Karlsruhe aliases merge all three providers and preserve old IDs', async () => {
+    const h = harness({ penguEnabled: true }); h.setNow(Date.parse('2026-11-28T10:00:00Z'));
+    h.payloads['sport.example'] = { ...first, id: 'hertha-s', name: 'Hertha vs Karlsruhe', releaseInfo: '28 Nov 2026 12:00 UTC', description: '' };
+    h.payloads['nuvio.example'] = { ...second, id: 'hertha-n', name: 'Hertha BSC vs Karlsruher SC', team1: { name: 'Hertha BSC' }, team2: { name: 'Karlsruher SC' }, released: '2026-11-28T12:00:00Z', releaseInfo: '', description: 'League: Germany - Bundesliga 2' };
+    h.payloads['pengu.example'] = { ...third, id: 'hertha-p', name: 'Hertha Berlin vs Karlsruhe', team1: { name: 'Hertha Berlin' }, team2: { name: 'Karlsruhe' }, released: '2026-11-28T12:00:00Z', releaseInfo: '', description: '' };
+    const catalog = await read(h.app, 'catalog/tv/football-upcoming/search=Hertha.json');
+    assert.equal(catalog.metas.length, 1);
+    assert.equal((await read(h.app, `stream/tv/${encodeURIComponent(catalog.metas[0].id)}.json`)).streams.length, 3);
+    const oldId = 'uf:' + Buffer.from(JSON.stringify({ p: 'hertha|karlsruhe', s: '', d: '2026-11-28', t: Date.parse('2026-11-28T12:00:00Z') })).toString('base64url');
+    assert.equal((await read(h.app, `meta/tv/${encodeURIComponent(oldId)}.json`)).meta.id, oldId);
+    assert.equal((await read(h.app, `stream/tv/${encodeURIComponent(oldId)}.json`)).streams.length, 3);
+  });
+  await test('Hertha aliases preserve separate opponents and other fixture times', () => {
+    const fixture = (id, home, away, released) => f({ ...second, id, team1: { name: home }, team2: { name: away }, released }, N);
+    const groups = groupFixtures([
+      fixture('one', 'Hertha', 'Karlsruhe', '2026-11-27T17:00:00Z'),
+      fixture('two', 'Hertha BSC', 'Bayern Munich', '2026-11-27T17:00:00Z'),
+      fixture('three', 'Hertha Berlin', 'Karlsruher SC', '2026-11-27T20:00:00Z'),
+    ], NOW);
+    assert.equal(groups.length, 3);
   });
   return { total: results.length, passed: results.filter(r => r.passed).length, failed: results.filter(r => !r.passed), results };
 }
