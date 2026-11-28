@@ -1,18 +1,17 @@
 {
-  "version": "0.2.2",
+  "version": "0.2.3",
   "worker_origin": "https://unified-football.gaston-vejar.workers.dev",
   "worker_name": "unified-football",
-  "deployment_short_id": "60125093",
+  "deployment_short_id": "98f9cc41",
   "plan": "Free",
   "manifest_url_changed": false,
   "addon_id": "personal.unified.football",
-  "source_sha256": "87f7b7b5a3849fd1cc8a10feb62285265dd1722097dff357a0b8620ede47ef03",
+  "source_sha256": "27a06a6d8cc6128a59df993716a47386bc779e1bc07d00f7425151486f4054cb",
   "checked_on": "2026-11-28",
   "catalogs_advertised": 14,
   "catalogs_verified": [
     "football-my-teams",
-    "football-my-teams/search=Universidad",
-    "football-my-teams/search=Seattle"
+    "football-upcoming/search=Hertha"
   ],
   "default_favorite_teams": [
     "River Plate (Argentina)",
@@ -34,8 +33,8 @@
     "Internazionale vs Genoa",
     "Football Women's Friendly Match - Spain vs Chile"
   ],
-  "automated_tests_passed": 69,
-  "automated_tests_total": 69,
+  "automated_tests_passed": 74,
+  "automated_tests_total": 74,
   "nuvio_playback_verified": false,
   "national_teams_senior_men_only": true,
   "football_only": true,
@@ -72,5 +71,53 @@
       }
     ],
     "cached_fixture_id_resolves": true
-  }
+  },
+  "duplicate_checks": [
+    {
+      "match": "Instituto vs River Plate",
+      "before": 2,
+      "after": 1,
+      "kickoff": "2026-11-29T01:00:00Z",
+      "kickoff_europe_berlin": "2026-11-29 02:00",
+      "matched_providers": [
+        "Nuvio Live Sports",
+        "PenguPlay"
+      ]
+    },
+    {
+      "match": "Hertha BSC vs Karlsruher SC",
+      "before": 2,
+      "after": 1,
+      "kickoff": "2026-11-28T12:00:00Z",
+      "matched_providers": [
+        "Nuvio Live Sports",
+        "PenguPlay",
+        "Sport Streams"
+      ]
+    }
+  ],
+  "both_old_river_ids_resolve": true,
+  "schedule_correction": {
+    "fixture": "Instituto vs River Plate",
+    "incorrect_source_time": "2026-11-28T17:00:00Z",
+    "official_time": "2026-11-29T01:00:00Z",
+    "official_source": "https://www.riverplate.com/calendario-de-partidos",
+    "scope": "This senior fixture only, source timestamps within twelve hours of the verified kickoff."
+  },
+  "current_stream_checks": [
+    {
+      "match": "Hertha BSC vs Karlsruher SC",
+      "streams": 1,
+      "providers": [
+        "PenguPlay"
+      ]
+    },
+    {
+      "match": "Instituto Cordoba vs River Plate",
+      "streams": 1,
+      "providers": [
+        "Nuvio Live Sports"
+      ]
+    }
+  ]
 }

@@ -4,9 +4,13 @@ A private Nuvio addon for Cloudflare Workers. It combines football fixtures and 
 
 ## Current state
 
-Version 0.2.2 is deployed at `https://unified-football.gaston-vejar.workers.dev`. The Cloudflare account's current Workers plan was verified as Free, $0. All 69 automated tests pass. The exact source used for the upload was verified with SHA-256 before deployment.
+Version 0.2.3 is deployed at `https://unified-football.gaston-vejar.workers.dev`. The Cloudflare account's current Workers plan was verified as Free, $0. All 74 automated tests pass. The exact source used for the upload was verified with SHA-256 before deployment.
 
-The existing private manifest URL and addon ID are preserved. Version 0.2.2 advertises 14 unified catalogs. Live checks on 28 November 2026 confirmed that Instituto Cordoba and Instituto De Cordoba combine into one River Plate fixture, and Central Coast Mariners with and without FC combines into one Auckland fixture in both Today and Live Now. The Mariners stream response returned seven sources from Sport Streams and PenguPlay. An older cached fixture ID still resolved. My Teams contained exactly Instituto Cordoba vs River Plate and Cagliari vs AC Milan. See `verification.json` for the check results.
+The existing private manifest URL and addon ID are preserved. Version 0.2.3 advertises 14 unified catalogs. Live checks on 28 November 2026 confirmed one Instituto vs River Plate entry in My Teams and one Hertha vs Karlsruhe entry in Upcoming. The River entry links Nuvio Live Sports and PenguPlay. The Hertha entry links all three providers. Both cached River IDs still resolve, including the one carrying the incorrect early kickoff. See `verification.json` for the current check results.
+
+River's official calendar lists Instituto vs River Plate at 22:00 on 28 November in Argentina, which is 01:00 UTC on 29 November and 02:00 in Europe/Berlin. A provider advertised 17:00 UTC on 28 November. A fixture-specific correction uses the official kickoff only for that senior match and source timestamps within twelve hours of it. Replay fixtures, other squads and other dates retain their supplied times. When comparable sources disagree, the poster from a source that already supplied the correct kickoff takes precedence. Ordinary fixture matching retains its thirty-minute tolerance.
+
+Aliases now cover Instituto, Instituto Cordoba, Instituto de Cordoba, Hertha, Hertha Berlin, Hertha BSC, Karlsruhe and Karlsruher SC. The corrected River ID also resolves when the provider carrying the old timestamp is unavailable.
 
 The new rows are Live Now, Today, My Teams, Upcoming, Football, Recaps & Replays, Today's Recaps & Replays, Yesterday's Recaps & Replays, This Week's Recaps & Replays, Older Recaps & Replays, Recent Recaps & Replays, Premier League Replays, Champions League Replays, and Nations League Replays. The original `football` catalog route remains available.
 
@@ -101,3 +105,8 @@ Alias references include the clubs' own full names and FIFA association codes. L
 - Universidad Catolica and CDUC: https://cruzados.cl/news/detail/88-aniversario-se-realizo-tradicional-romeria-en-casa-central-de-la-pontificia-universidad-catolica/
 - Seattle Sounders Football Club: https://www.soundersfc.com/news/welcome-home
 - FIFA associations: https://inside.fifa.com/associations/GER, https://inside.fifa.com/associations/CHI, https://inside.fifa.com/associations/ITA, https://inside.fifa.com/associations/ARG
+
+Schedule and club-name references for version 0.2.3:
+
+- River Plate official calendar: https://www.riverplate.com/calendario-de-partidos
+- Hertha BSC match preview and kickoff: https://www.herthabsc.com/de/nachrichten/2026/11/fakten-bscksc-2627
