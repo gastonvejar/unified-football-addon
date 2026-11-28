@@ -142,7 +142,7 @@ export async function runTests() {
   await test('Manifest keeps its identity and exposes unified rows without provider credentials', async () => {
     const h = harness(), manifest = await read(h.app, 'manifest.json');
     assert.equal(manifest.id, 'personal.unified.football');
-    assert.equal(manifest.version, '0.2.0');
+    assert.equal(manifest.version, '0.2.1');
     assert.equal(manifest.catalogs.length, 14); assert.ok(manifest.resources.includes('stream'));
     for (const id of ['football', 'football-live', 'football-today', 'football-upcoming', 'football-my-teams', 'football-replays']) assert.ok(manifest.catalogs.some(c => c.id === id));
     assert.ok(!JSON.stringify(manifest).includes('private-')); assert.equal(h.calls.length, 0);
@@ -365,12 +365,14 @@ export async function runTests() {
     assert.ok(all.metas.some(m => m.id === live.metas[0].id));
     assert.ok(all.metas.some(m => m.id === upcoming.metas[0].id));
   });
-  await test('My Teams combines configured clubs and upstream favorites', async () => {
+  await test('My Teams requires a configured club even in an upstream favorite catalog', async () => {
     const h = harness();
     h.manifests['nuvio.example'].catalogs.push({ id: 'nuvio_sports_teams', name: 'Your Teams', type: 'tv' });
-    h.payloads['nuvio.example'] = { ...second, id: 'favorite', team1: { name: 'Brest' }, team2: { name: 'Paris FC' } };
+    h.payloads['nuvio.example'] = { ...second, id: 'favorite', team1: { name: 'Internazionale' }, team2: { name: 'Genoa' } };
     const teams = await read(h.app, 'catalog/tv/football-my-teams.json');
-    assert.equal(teams.metas.length, 2);
+    assert.equal(teams.metas.length, 1);
+    assert.ok(teams.metas[0].name.includes('Milan'));
+    assert.equal((await read(h.app, 'catalog/tv/football.json')).metas.length, 2);
     const h2 = harness();
     assert.equal((await read(h2.app, 'catalog/tv/football-my-teams.json', { ...ENV, FAVORITE_TEAMS: 'River Plate' })).metas.length, 0);
   });
@@ -425,6 +427,67 @@ export async function runTests() {
     const c = await read(h.app, 'catalog/tv/football-replays-older.json');
     assert.equal(c.metas.length, 1);
     assert.equal((await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`)).streams.length, 1);
+  });
+  await test('Club designators and connecting words normalize without losing club identity', () => {
+    assert.equal(canonicalTeam('Instituto De C\u00f3rdoba').key, canonicalTeam('Instituto Cordoba').key);
+    assert.equal(canonicalTeam('Central Coast Mariners FC').key, canonicalTeam('Central Coast Mariners').key);
+    assert.equal(canonicalTeam('F.C. Auckland').key, canonicalTeam('Auckland FC').key);
+    assert.equal(canonicalTeam('FC Milan').key, canonicalTeam('AC Milan').key);
+    assert.notEqual(canonicalTeam('Internazionale').key, canonicalTeam('AC Milan').key);
+    assert.notEqual(canonicalTeam('Manchester City FC').key, canonicalTeam('Manchester United FC').key);
+  });
+  await test('Instituto spellings combine River Plate sources at the same kickoff', async () => {
+    const h = harness(); h.setNow(Date.parse('2026-11-28T10:00:00Z'));
+    h.payloads['sport.example'] = { ...first, id: 'river-s', name: 'Instituto Cordoba vs River Plate', releaseInfo: '29 Nov 2026 01:00 UTC', description: '' };
+    h.payloads['nuvio.example'] = { ...second, id: 'river-n', team1: { name: 'Instituto De C\u00f3rdoba' }, team2: { name: 'River Plate' }, released: '2026-11-29T01:00:00Z', releaseInfo: '', description: 'League: Liga Profesional: Clausura Playoff' };
+    const c = await read(h.app, 'catalog/tv/football-my-teams.json');
+    assert.equal(c.metas.length, 1);
+    const streams = await read(h.app, `stream/tv/${encodeURIComponent(c.metas[0].id)}.json`);
+    assert.equal(streams.streams.length, 2);
+  });
+  await test('Dated and undated live Mariners feeds combine and retain both sources', async () => {
+    const h = harness(); h.setNow(Date.parse('2026-11-28T10:00:00Z'));
+    h.payloads['sport.example'] = { ...first, id: 'mariners-s', name: 'Central Coast Mariners vs Auckland FC', releaseInfo: 'LIVE' };
+    h.payloads['nuvio.example'] = { ...second, id: 'mariners-n', team1: { name: 'Central Coast Mariners FC' }, team2: { name: 'Auckland FC' }, released: '2026-11-28T08:40:00Z', description: '' };
+    const live = await read(h.app, 'catalog/tv/football-live.json');
+    const today = await read(h.app, 'catalog/tv/football-today.json');
+    assert.equal(live.metas.length, 1); assert.equal(today.metas[0].id, live.metas[0].id);
+    assert.equal((await read(h.app, `stream/tv/${encodeURIComponent(live.metas[0].id)}.json`)).streams.length, 2);
+  });
+  await test('Matching times alone cannot merge unrelated teams or separate kickoffs', () => {
+    const fixture = (id, home, away, released) => f({ ...second, id, team1: { name: home }, team2: { name: away }, released }, N);
+    const firstGame = fixture('river-a', 'Instituto Cordoba', 'River Plate', '2026-11-27T17:00:00Z');
+    const sameTime = fixture('river-b', 'Rosario Central', 'River Plate', '2026-11-27T17:00:00Z');
+    const laterGame = fixture('river-c', 'Instituto De Cordoba', 'River Plate', '2026-11-27T20:00:00Z');
+    assert.equal(groupFixtures([firstGame, sameTime, laterGame], NOW).length, 3);
+  });
+  await test('Club name cleanup preserves women and youth distinctions', () => {
+    const catalog = { ...CAT, live: true };
+    const fixture = (id, suffix) => f({ ...first, id, name: `Central Coast Mariners FC${suffix} vs Auckland FC${suffix}` }, S, catalog);
+    assert.equal(groupFixtures([fixture('men', ''), fixture('women', ' Women'), fixture('youth', ' U19')], NOW).length, 3);
+  });
+  await test('A fixture without a kickoff cannot attach to a far-future game', () => {
+    const live = f({ ...first, id: 'live', name: 'Central Coast Mariners vs Auckland FC', releaseInfo: 'LIVE' });
+    const tomorrow = f({ ...second, id: 'future', team1: { name: 'Central Coast Mariners FC' }, team2: { name: 'Auckland FC' }, released: '2026-11-28T17:00:00Z' }, N);
+    assert.equal(groupFixtures([live, tomorrow], NOW).length, 2);
+  });
+  await test('Cached fixture IDs containing the older team spellings still resolve', async () => {
+    const h = harness();
+    h.payloads['sport.example'] = { ...first, id: 'mariners-s', name: 'Central Coast Mariners vs Auckland FC' };
+    h.payloads['nuvio.example'] = { ...second, id: 'mariners-n', team1: { name: 'Central Coast Mariners FC' }, team2: { name: 'Auckland FC' } };
+    const descriptor = { p: 'auckland fc|central coast mariners fc', s: '', d: '2026-11-27', t: Date.parse('2026-11-27T17:00:00Z') };
+    const oldId = 'uf:' + Buffer.from(JSON.stringify(descriptor)).toString('base64url');
+    const meta = await read(h.app, `meta/tv/${encodeURIComponent(oldId)}.json`);
+    assert.equal(meta.meta.id, oldId);
+    assert.equal((await read(h.app, `stream/tv/${encodeURIComponent(oldId)}.json`)).streams.length, 2);
+  });
+  await test('My Teams excludes country fixtures and empty favorites yield an empty row', async () => {
+    const h = harness();
+    h.manifests['nuvio.example'].catalogs.push({ id: 'nuvio_sports_teams', name: 'Your Teams', type: 'tv' });
+    h.payloads['sport.example'] = { ...first, name: 'Internazionale vs Genoa' };
+    h.payloads['nuvio.example'] = { ...second, team1: { name: 'Spain Women' }, team2: { name: 'Chile Women' } };
+    assert.equal((await read(h.app, 'catalog/tv/football-my-teams.json')).metas.length, 0);
+    assert.equal((await read(h.app, 'catalog/tv/football-my-teams.json', { ...ENV, FAVORITE_TEAMS: '' })).metas.length, 0);
   });
   return { total: results.length, passed: results.filter(r => r.passed).length, failed: results.filter(r => !r.passed), results };
 }
