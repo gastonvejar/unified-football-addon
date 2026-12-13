@@ -1,5 +1,5 @@
 // Standalone Cloudflare Worker. No database, packages, or video proxy.
-const VERSION = '0.2.3';
+const VERSION = '0.2.5';
 const MINUTE = 60_000, HOUR = 60 * MINUTE, DAY = 24 * HOUR;
 const PREFIX = 'uf:';
 const CATALOGS = [
@@ -46,6 +46,11 @@ const ALIASES = {
   'c a river plate': 'river plate', 'river plate argentina': 'river plate', 'river plate buenos aires': 'river plate', 'river plate arg': 'river plate',
   'instituto': 'instituto cordoba', 'instituto atletico central cordoba': 'instituto cordoba', 'iacc': 'instituto cordoba',
   'hertha': 'hertha bsc', 'hertha berlin': 'hertha bsc', 'hertha bsc berlin': 'hertha bsc',
+  'sunderland dk': 'sunderland',
+  'psv': 'psv eindhoven', 'p s v': 'psv eindhoven', 'p s v eindhoven': 'psv eindhoven',
+  'sc telstar': 'telstar', 'as roma': 'roma', 'a s roma': 'roma',
+  'ss lazio': 'lazio', 's s lazio': 'lazio',
+  'espana': 'spain', 'esp': 'spain', 'spagna': 'spain',
   'karlsruhe': 'karlsruher sc', 'karlsruher': 'karlsruher sc', 'karlsruhe sc': 'karlsruher sc', 'ksc': 'karlsruher sc',
   'cd universidad catolica': 'universidad catolica', 'c d universidad catolica': 'universidad catolica',
   'club deportivo universidad catolica': 'universidad catolica', 'club deportivo universidad catolica de chile': 'universidad catolica',
@@ -93,6 +98,12 @@ export function normalizeText(value) {
     .normalize('NFKD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim().replace(/\s+/g, ' ');
 }
+// Some TV feeds append a local airing time to a team. Old card IDs contain
+// the same suffix with punctuation replaced by spaces. Keep club numbers intact.
+const AIRING_SUFFIX = /\s+(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2},?\s+(?:20\d\d\s+)?\d{1,2}[: ][0-5]\d\s*(?:am|pm)?\s+(?:[ecmp][ds]?t|utc|gmt|cest|cet)$/i;
+function cleanTeamName(name) {
+  return name.replace(/^vs\.?\s+/i, '').replace(AIRING_SUFFIX, '').trim();
+}
 function cohort(value) {
   const text = normalizeText(value), tags = [];
   if (/\b(women|womens|ladies|female|femenin\w*|feminin\w*|femminil\w*|frauen|damen|donne)\b/.test(text)) tags.push('women');
@@ -107,7 +118,7 @@ function teamAlias(text, aliases) {
   return NATIONAL_NAMES.get(text) || NATIONAL_NAMES.get(text.replace(/\s+(a|first team)$/, '')) || text;
 }
 export function canonicalTeam(value, aliases = {}) {
-  let text = normalizeText(value);
+  let text = cleanTeamName(normalizeText(value));
   const tag = cohort(text) || (/\b(w|b)$/.test(text) ? (text.endsWith(' w') ? 'women' : 'reserves') : '');
   text = text.replace(/\b(women(?: s|s)?|ladies|female|femenin\w*|feminin\w*|femminil\w*|frauen|damen|donne|reserves?|ii|youth|olympics?|amateur)\b/g, '')
     .replace(/\b(?:u|under|sub)\s?[1-3]?\d\b/g, '').replace(/\s+(w|b)$/, '')
@@ -195,19 +206,30 @@ export function normalizeFixture(meta, provider, catalog, now = Date.now(), alia
   if (!meta || typeof meta.id !== 'string' || typeof meta.name !== 'string') return null;
   const archive = Boolean(catalog.archive);
   if (!archive && /replay|recap|highlights|full\s*match/i.test(`${meta.id} ${meta.name} ${catalog.id} ${meta.description || ''}`)) return null;
-  const names = teamNames(meta);
-  if (!names) return null;
+  const rawNames = teamNames(meta);
+  if (!rawNames) return null;
+  const names = rawNames.map(cleanTeamName);
+  const broadcastLabel = names.some((name, i) => name !== rawNames[i]);
   const sport = normalizeText([...list(meta.genres), ...list(meta.genre), meta.sport?.name || meta.sport || '', meta.category || '', meta.name, meta.description || ''].join(' '));
   if (/\b(basketball|nba|cricket|hockey|nfl|american football|rugby|tennis|baseball|mma|volleyball|esports|futsal|beach soccer|beach football)\b/.test(sport)) return null;
   if (!catalog.footballOnly && !/\b(football|soccer)\b/.test(sport)) return null;
   const [home, away] = names, h = canonicalTeam(home, aliases), a = canonicalTeam(away, aliases);
   if (!h.key || !a.key || h.key === a.key) return null;
   const league = competition(meta), start = kickoff(meta);
-  const squadInfo = [league, meta.name, meta.gender, meta.ageCategory, meta.teamCategory, meta.description].filter(Boolean).join(' ');
+  const squadInfo = [league, meta.competition?.name || meta.competition, meta.name, meta.gender,
+    meta.ageCategory, meta.ageGroup, meta.teamCategory, meta.category, ...list(meta.genres), ...list(meta.genre),
+    meta.team1?.ageGroup, meta.team2?.ageGroup, meta.homeTeam?.ageGroup, meta.awayTeam?.ageGroup,
+    meta.description].filter(Boolean).join(' ');
   const genders = [meta.gender, meta.sex, meta.team1?.gender, meta.team2?.gender, meta.homeTeam?.gender, meta.awayTeam?.gender].map(normalizeText);
   const genderTag = genders.some(value => ['f', 'w', 'female', 'women'].includes(value)) ? 'women' : '';
-  const squad = [...new Set([h.cohort, a.cohort, cohort(squadInfo), genderTag].filter(Boolean).flatMap(x => x.split(',')))].sort().join(',');
   const pair = [h.key, a.key].sort().join('|');
+  // RFEF: https://rfef.es/en/node/115561 . TV coverage starts 15 minutes
+  // before the U17 final. Never infer the squad from the countries alone.
+  const u17Final = !archive && pair === 'italy|spain' && start.time !== null &&
+    Math.abs(start.time - Date.parse('2026-12-13T16:00:00Z')) <= 30 * MINUTE;
+  const squad = [...new Set([h.cohort, a.cohort, cohort(squadInfo), genderTag].filter(Boolean).flatMap(x => x.split(',')))].sort().join(',') || (u17Final ? 'u17' : '');
+  const ambiguousBroadcast = (broadcastLabel || /\bppv\b/i.test(squadInfo)) &&
+    !competitionKey(league) && !/\b(seniors?|men(?:'s|s)?|mnt|nations league|international friendly)\b/i.test(squadInfo);
   const correction = scheduleCorrection(pair, squad, archive, start.time);
   const fixtureTime = correction ? correction.kickoff : start.time;
   const kickoffCorrected = fixtureTime !== start.time;
@@ -219,7 +241,7 @@ export function normalizeFixture(meta, provider, catalog, now = Date.now(), alia
   return {
     provider: provider.key, type: meta.type || catalog.type, id: meta.id,
     streamId: typeof meta.behaviorHints?.defaultVideoId === 'string' ? meta.behaviorHints.defaultVideoId : meta.id,
-    home, away, pair, squad, competition: league,
+    home, away, pair, squad, competition: league, broadcastLabel, ambiguousBroadcast,
     homeKey: h.key, awayKey: a.key,
     homeCountry: teamCountry(meta.team1?.country || meta.homeTeam?.country || meta.home_country),
     awayCountry: teamCountry(meta.team2?.country || meta.awayTeam?.country || meta.away_country),
@@ -262,7 +284,9 @@ export function groupFixtures(fixtures, now = Date.now()) {
     else unique.set(key, { ...(f.timeQuality > old.timeQuality ? f : old), live: old.live || f.live, categories: [...new Set([...old.categories, ...f.categories])] });
   }
   const groups = [], buckets = new Map();
-  const ordered = [...unique.values()].sort((a, b) => b.timeQuality - a.timeQuality || (a.kickoff ?? Infinity) - (b.kickoff ?? Infinity) || Number(a.kickoffCorrected) - Number(b.kickoffCorrected) || a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
+  const ordered = [...unique.values()].sort((a, b) => b.timeQuality - a.timeQuality ||
+    Number(a.broadcastLabel) - Number(b.broadcastLabel) || (a.kickoff ?? Infinity) - (b.kickoff ?? Infinity) ||
+    Number(a.kickoffCorrected) - Number(b.kickoffCorrected) || a.provider.localeCompare(b.provider) || a.id.localeCompare(b.id));
   for (const f of ordered) {
     const key = `${f.pair}\n${f.squad}\n${Boolean(f.archive)}`, possible = buckets.get(key) || [];
     const matches = possible.filter(g => compatible(g.best, f, now));
@@ -348,7 +372,7 @@ export function selectCatalogs(provider, manifest, catalogId = 'football') {
 function favoriteGroup(group, teams) {
   const matches = group.best.pair.split('|').filter(team => teams.includes(team));
   return matches.some(team => {
-    if (Object.hasOwn(NATIONAL_TEAMS, team)) return !group.best.squad;
+    if (Object.hasOwn(NATIONAL_TEAMS, team)) return !group.best.squad && group.refs.some(ref => !ref.ambiguousBroadcast);
     const country = CLUB_COUNTRIES[team];
     if (!country) return true;
     const countries = group.refs.flatMap(ref => [
@@ -413,9 +437,11 @@ function streamRefs(refs, providers) {
 }
 function metaFor(g, providers, timezone) {
   const f = g.best, names = [...new Set(g.refs.map(r => providers.find(p => p.key === r.provider)?.name).filter(Boolean))];
+  const title = `${f.home} vs ${f.away}`;
+  const squadLabel = /^u\d+$/.test(f.squad) && !cohort(title) ? ` (${f.squad.toUpperCase()})` : '';
   const when = f.kickoff === null ? (f.archive && f.dated ? f.day : 'Kickoff time unavailable') : timeFormatter(timezone).format(f.kickoff) + ` (${timezone})`;
   return {
-    id: g.id, type: 'tv', name: `${f.home} vs ${f.away}`, poster: f.poster, background: f.background, posterShape: f.posterShape,
+    id: g.id, type: 'tv', name: title + squadLabel, poster: f.poster, background: f.background, posterShape: f.posterShape,
     genres: ['Football'], ...(f.kickoff !== null ? { released: new Date(f.kickoff).toISOString() } : {}),
     releaseInfo: f.archive ? `Replay | ${when}` : g.live ? 'LIVE' : when,
     description: [f.competition, when, f.archive ? 'Recaps & Replays' : g.live ? 'Live' : 'Upcoming', `Sources: ${names.join(', ')}`].filter(Boolean).join('\n'),

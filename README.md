@@ -4,9 +4,11 @@ A private Nuvio addon for Cloudflare Workers. It combines football fixtures and 
 
 ## Current state
 
-Version 0.2.3 is deployed at `https://unified-football.gaston-vejar.workers.dev`. The Cloudflare account's current Workers plan was verified as Free, $0. All 74 automated tests pass. The exact source used for the upload was verified with SHA-256 before deployment.
+Version 0.2.5 runs at `https://unified-football.gaston-vejar.workers.dev` with the same private manifest URL, addon ID and 14 catalogs. See `verification.json` for the December 13 production checks. All 79 automated tests passed.
 
-The existing private manifest URL and addon ID are preserved. Version 0.2.3 advertises 14 unified catalogs. Live checks on 28 November 2026 confirmed one Instituto vs River Plate entry in My Teams and one Hertha vs Karlsruhe entry in Upcoming. The River entry links Nuvio Live Sports and PenguPlay. The Hertha entry links all three providers. Both cached River IDs still resolve, including the one carrying the incorrect early kickoff. See `verification.json` for the current check results.
+PSV and PSV Eindhoven, AS Roma and Roma, SS Lazio and Lazio, and Sunderland DK and Sunderland are recognized as equivalents. Trailing TV timestamps such as "Dec 13 6:10AM ET" are removed from team names, including those in previously issued IDs. When structured kickoff times are equally reliable, the listing without the airing suffix is preferred. Separate provider IDs still contribute sources, even when they come from the same provider. Live Now and Today can each show the same card.
+
+A national team listed only in ambiguous TV listings (for example a PPV description without a competition or senior context) needs corroboration to appear in My Teams. The [RFEF U17 final](https://rfef.es/en/node/115561) is identified for Spain vs Italy within 30 minutes of 16:00 UTC on December 13, 2026 when a feed omits the squad. This includes the 15:45 UTC TV listing. This exception does not apply to other dates. Other unlabeled fixtures still depend on provider metadata.
 
 River's official calendar lists Instituto vs River Plate at 22:00 on 28 November in Argentina, which is 01:00 UTC on 29 November and 02:00 in Europe/Berlin. A provider advertised 17:00 UTC on 28 November. A fixture-specific correction uses the official kickoff only for that senior match and source timestamps within twelve hours of it. Replay fixtures, other squads and other dates retain their supplied times. When comparable sources disagree, the poster from a source that already supplied the correct kickoff takes precedence. Ordinary fixture matching retains its thirty-minute tolerance.
 
@@ -31,7 +33,7 @@ Names ignore accents, case, punctuation, connecting words and common club design
 
 Set `FAVORITE_TEAMS` to a comma-separated list to change the selection. The default is `River Plate,AC Milan,Universidad Catolica,Seattle Sounders,Germany,Chile,Italy,Argentina`. Dates follow `TIMEZONE`, which defaults to Europe/Berlin. This Week starts on Monday, Older precedes that week, and Recent covers the current local date and the preceding six dates.
 
-The live My Teams response on 28 November 2026 contained Instituto Cordoba vs River Plate and Cagliari vs AC Milan. Searches for Universidad and Seattle returned no matching fixtures in the available provider feeds. The current Chile women's friendly was excluded. Automated protocol tests verify all eight favorites and their alternate names independently of the current match schedule.
+On December 13, 2026, My Teams returned Napoli vs Milan and AC Milan vs Como. Spain U17 vs Italy U17 was listed in Today only among those two catalogs. Automated protocol tests verify all eight favorites and their alternate names independently of the current match schedule.
 
 Nuvio fetches changes through the same manifest URL. The version increase lets clients detect the new catalog definitions. If the installed app retains cached rows, restart it or use Refresh Addons once. No new manifest URL is needed. Nuvio video playback remains unverified. The JSON catalog, metadata, and replay source responses were checked on Cloudflare.
 

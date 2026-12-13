@@ -1,17 +1,17 @@
 {
-  "version": "0.2.3",
+  "version": "0.2.5",
   "worker_origin": "https://unified-football.gaston-vejar.workers.dev",
   "worker_name": "unified-football",
-  "deployment_short_id": "98f9cc41",
-  "plan": "Free",
+  "deployment_short_id": "f195ccc8",
   "manifest_url_changed": false,
   "addon_id": "personal.unified.football",
-  "source_sha256": "27a06a6d8cc6128a59df993716a47386bc779e1bc07d00f7425151486f4054cb",
-  "checked_on": "2026-11-28",
+  "source_sha256": "ca5b7a07bc703a1914ad7aa1fb6ade85202921c1acc024fcce47a4220586ee81",
+  "checked_on": "2026-12-13",
   "catalogs_advertised": 14,
   "catalogs_verified": [
     "football-my-teams",
-    "football-upcoming/search=Hertha"
+    "football-live",
+    "football-today"
   ],
   "default_favorite_teams": [
     "River Plate (Argentina)",
@@ -23,101 +23,89 @@
     "Italy (senior men)",
     "Argentina (senior men)"
   ],
-  "favorites_require_configured_club": true,
   "timezone": "Europe/Berlin",
   "my_teams_check": [
-    "Instituto Cordoba vs River Plate",
-    "Cagliari vs AC Milan"
+    "Napoli vs Milan",
+    "AC Milan vs Como"
   ],
   "excluded_from_my_teams": [
-    "Internazionale vs Genoa",
-    "Football Women's Friendly Match - Spain vs Chile"
+    "Spain U17 vs Italy U17"
   ],
-  "automated_tests_passed": 74,
-  "automated_tests_total": 74,
+  "automated_tests_passed": 79,
+  "automated_tests_total": 79,
   "nuvio_playback_verified": false,
   "national_teams_senior_men_only": true,
   "football_only": true,
-  "favorite_alias_cases_verified": true,
-  "favorite_origin_checks_verified": true,
-  "new_club_searches_at_check": {
-    "Universidad": [],
-    "Seattle": []
+  "squad_check": {
+    "before": "vs Spain vs Italy",
+    "today": "Spain U17 vs Italy U17",
+    "official_source": "https://rfef.es/en/node/115561",
+    "kickoff": "2026-12-13T16:00:00Z",
+    "providers": [
+      "Nuvio Live Sports",
+      "PenguPlay"
+    ]
   },
+  "duplicate_checks": [
+    {
+      "match": "PSV Eindhoven vs Telstar",
+      "today_before": 2,
+      "today_after": 1,
+      "live_after": 1,
+      "same_id_in_both_rows": true,
+      "old_card_resolves": "PSV vs Telstar Dec 13 6:10AM ET",
+      "streams_by_provider_at_check": {
+        "PenguPlay": 85,
+        "Sport Streams": 3
+      }
+    },
+    {
+      "match": "Lazio vs AS Roma",
+      "today_before": 2,
+      "today_after": 1,
+      "live_after": 1,
+      "same_id_in_both_rows": true,
+      "old_card_resolves": "Lazio vs Roma",
+      "streams_by_provider_at_check": {
+        "PenguPlay": 196,
+        "Sport Streams": 6
+      }
+    }
+  ],
+  "stream_note": "Source lists, not playback. The first Lazio lookup returned six Sport Streams entries. A retry through the cached Lazio vs Roma ID also returned PenguPlay.",
   "previous_release_duplicate_checks": {
-    "version": "0.2.1",
-    "checks": [
+    "version": "0.2.3",
+    "duplicate_checks": [
       {
-        "match": "Instituto Cordoba vs River Plate",
+        "match": "Instituto vs River Plate",
         "before": 2,
         "after": 1,
         "kickoff": "2026-11-29T01:00:00Z",
-        "providers": [
+        "kickoff_europe_berlin": "2026-11-29 02:00",
+        "matched_providers": [
           "Nuvio Live Sports",
           "PenguPlay"
         ]
       },
       {
-        "match": "Central Coast Mariners FC vs Auckland FC",
+        "match": "Hertha BSC vs Karlsruher SC",
         "before": 2,
         "after": 1,
-        "live_row_count": 1,
-        "kickoff": "2026-11-28T08:40:00Z",
-        "providers": [
-          "Sport Streams",
-          "PenguPlay"
-        ],
-        "stream_count": 7
+        "kickoff": "2026-11-28T12:00:00Z",
+        "matched_providers": [
+          "Nuvio Live Sports",
+          "PenguPlay",
+          "Sport Streams"
+        ]
       }
     ],
-    "cached_fixture_id_resolves": true
-  },
-  "duplicate_checks": [
-    {
-      "match": "Instituto vs River Plate",
-      "before": 2,
-      "after": 1,
-      "kickoff": "2026-11-29T01:00:00Z",
-      "kickoff_europe_berlin": "2026-11-29 02:00",
-      "matched_providers": [
-        "Nuvio Live Sports",
-        "PenguPlay"
-      ]
-    },
-    {
-      "match": "Hertha BSC vs Karlsruher SC",
-      "before": 2,
-      "after": 1,
-      "kickoff": "2026-11-28T12:00:00Z",
-      "matched_providers": [
-        "Nuvio Live Sports",
-        "PenguPlay",
-        "Sport Streams"
-      ]
+    "both_old_river_ids_resolve": true,
+    "schedule_correction": {
+      "fixture": "Instituto vs River Plate",
+      "incorrect_source_time": "2026-11-28T17:00:00Z",
+      "official_time": "2026-11-29T01:00:00Z",
+      "official_source": "https://www.riverplate.com/calendario-de-partidos",
+      "scope": "This senior fixture only, source timestamps within twelve hours of the verified kickoff."
     }
-  ],
-  "both_old_river_ids_resolve": true,
-  "schedule_correction": {
-    "fixture": "Instituto vs River Plate",
-    "incorrect_source_time": "2026-11-28T17:00:00Z",
-    "official_time": "2026-11-29T01:00:00Z",
-    "official_source": "https://www.riverplate.com/calendario-de-partidos",
-    "scope": "This senior fixture only, source timestamps within twelve hours of the verified kickoff."
-  },
-  "current_stream_checks": [
-    {
-      "match": "Hertha BSC vs Karlsruher SC",
-      "streams": 1,
-      "providers": [
-        "PenguPlay"
-      ]
-    },
-    {
-      "match": "Instituto Cordoba vs River Plate",
-      "streams": 1,
-      "providers": [
-        "Nuvio Live Sports"
-      ]
-    }
-  ]
+  }
 }

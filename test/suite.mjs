@@ -38,6 +38,22 @@ function harness({ penguEnabled = false, intercept, cache } = {}) {
   return { app: createAddon({ fetcher, clock: () => now, edgeCache: () => cache || null }), calls, manifests, payloads, setNow: value => { now = value; } };
 }
 
+// Reproduce both the broadcaster's poster fields and the names in the catalog.
+function decemberFeed(pengu, sport = []) {
+  const h = harness({ penguEnabled: true, intercept: u => {
+    if (u.pathname.includes('/catalog/')) return response({ metas: u.host === 'pengu.example' ? pengu : u.host === 'sport.example' ? sport : [] });
+    if (u.pathname.includes('/stream/')) return response({ streams: [{ name: 'HD', url: 'https://video.example/' + u.pathname.split('/').at(-1) }] });
+  } });
+  h.setNow(Date.parse('2026-12-13T12:15:00Z'));
+  return h.app;
+}
+const telecast = (id, t1, t2, time) => ({
+  id, type: 'tv', name: t1 + ' vs ' + t2, released: '2026-12-13T' + time + ':00Z',
+  genres: ['Soccer'], poster: 'https://images.example/?' + new URLSearchParams({ t1, t2, l: 'CA| TSN+ PPV' }),
+  description: 'CA| TSN+ PPV\nSoccer',
+});
+const oldCard = data => 'uf:' + Buffer.from(JSON.stringify({ s: '', d: '2026-12-13', ...data })).toString('base64url');
+
 export async function runTests() {
   const results = [];
   async function test(name, body) {
@@ -142,7 +158,7 @@ export async function runTests() {
   await test('Manifest keeps its identity and exposes unified rows without provider credentials', async () => {
     const h = harness(), manifest = await read(h.app, 'manifest.json');
     assert.equal(manifest.id, 'personal.unified.football');
-    assert.equal(manifest.version, '0.2.3');
+    assert.equal(manifest.version, '0.2.5');
     assert.equal(manifest.catalogs.length, 14); assert.ok(manifest.resources.includes('stream'));
     for (const id of ['football', 'football-live', 'football-today', 'football-upcoming', 'football-my-teams', 'football-replays']) assert.ok(manifest.catalogs.some(c => c.id === id));
     assert.ok(!JSON.stringify(manifest).includes('private-')); assert.equal(h.calls.length, 0);
@@ -619,6 +635,57 @@ export async function runTests() {
       fixture('three', 'Hertha Berlin', 'Karlsruher SC', '2026-11-27T20:00:00Z'),
     ], NOW);
     assert.equal(groups.length, 3);
+  });
+  await test('Two PenguPlay PSV IDs share a clean card and retain both broadcasts and Sport Streams', async () => {
+    const app = decemberFeed([
+      { ...telecast('espn', 'PSV', 'Telstar Dec 13 6:10AM ET', '11:10'), releaseInfo: 'LIVE' },
+      { ...telecast('sportsnet', 'PSV Eindhoven', 'Telstar', '11:15'), releaseInfo: 'LIVE' },
+    ], [{ id: 'sport-psv', name: 'PSV Eindhoven vs Telstar', description: 'Live now' }]);
+    const today = await read(app, 'catalog/tv/football-today.json');
+    assert.deepEqual(Array.from(today.metas, m => m.name), ['PSV Eindhoven vs Telstar']);
+    const card = today.metas[0];
+    assert.equal(card.released, '2026-12-13T11:15:00.000Z');
+    assert.ok(!card.poster.includes('Dec'));
+    const old = oldCard({ p: 'psv|telstar dec 13 6 10am et', t: Date.parse('2026-12-13T11:10:00Z') });
+    for (const id of [card.id, old]) {
+      const { streams } = await read(app, 'stream/tv/' + encodeURIComponent(id) + '.json');
+      assert.deepEqual(Array.from(streams, s => s.url.split('/').at(-1)).sort(), ['espn.json', 'sport-psv.json', 'sportsnet.json']);
+    }
+  });
+  await test('Lazio v AS Roma merges with undated live Lazio v Roma in both rows and old cards', async () => {
+    const app = decemberFeed([{ ...telecast('pp-roma', 'Lazio', 'AS Roma', '11:30'), releaseInfo: 'LIVE' }],
+      [{ id: 'sport-roma', name: 'Lazio vs Roma', description: 'Live now', league: 'Italian Serie A' }]);
+    const today = await read(app, 'catalog/tv/football-today.json');
+    assert.equal(today.metas.length, 1);
+    const ids = today.metas.map(m => m.id);
+    assert.deepEqual((await read(app, 'catalog/tv/football-live.json')).metas.map(m => m.id), ids);
+    ids.push(oldCard({ p: 'as roma|lazio', t: Date.parse('2026-12-13T11:30:00Z') }),
+      oldCard({ p: 'lazio|roma', t: null, u: 'sportstreams|sport-roma' }));
+    for (const id of ids) assert.equal((await read(app, 'stream/tv/' + encodeURIComponent(id) + '.json')).streams.length, 2);
+  });
+  await test('Unlabelled U17 final stays in Today only; senior Spain v Italy on another date remains a favorite', async () => {
+    const app = decemberFeed([telecast('final', 'vs Spain', 'Italy', '15:45')], [
+      { id: 'final2', name: 'Spain vs Italy', released: '2026-12-13T16:00:00Z' },
+      { id: 'senior', name: 'Spain vs Italy', league: 'UEFA Nations League', released: '2026-12-17T19:00:00Z' },
+    ]);
+    assert.deepEqual(Array.from((await read(app, 'catalog/tv/football-today.json')).metas, m => m.name), ['Spain vs Italy (U17)']);
+    const favorites = (await read(app, 'catalog/tv/football-my-teams.json')).metas;
+    assert.deepEqual(Array.from(favorites, m => m.released), ['2026-12-17T19:00:00.000Z']);
+  });
+  await test('Ambiguous broadcasts and youth metadata do not qualify national favorites', async () => {
+    const app = decemberFeed([telecast('unknown', 'vs Brazil', 'Chile', '15:00'), telecast('ppv', 'Italy', 'Austria', '16:00'),
+      { ...telecast('senior', 'Argentina', 'Uruguay', '17:00'), league: 'International Friendly' }], [
+      { id: 'age', name: 'Germany vs France', ageGroup: 'U-19', released: '2026-12-13T16:00:00Z' },
+      { id: 'category', name: 'Chile vs France', genres: ['Football', 'U20'], released: '2026-12-13T17:00:00Z' },
+      { id: 'cup', name: 'Argentina vs Chile', competition: { name: 'Sub 17' }, released: '2026-12-13T17:00:00Z' },
+    ]);
+    assert.deepEqual(Array.from((await read(app, 'catalog/tv/football-my-teams.json')).metas, m => m.name), ['Argentina vs Uruguay']);
+  });
+  await test('Club aliases respect squads, return fixtures, numbered clubs and the Milan fix', () => {
+    const rows = ['SS Lazio vs A.S. Roma', 'Lazio U21 vs Roma U21', 'Lazio vs Roma', 'Milan vs Sunderland', 'AC Milan vs Sunderland DK']
+      .map((name, i) => f({ ...first, name, id: String(i), released: i === 2 ? '2026-11-28T17:00:00Z' : second.released }));
+    assert.equal(groupFixtures(rows, NOW).length, 4);
+    assert.equal(canonicalTeam('Schalke 04').key, 'schalke 04');
   });
   return { total: results.length, passed: results.filter(r => r.passed).length, failed: results.filter(r => !r.passed), results };
 }
